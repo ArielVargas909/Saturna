@@ -5,6 +5,7 @@ from app import models  # noqa: F401  (registra las tablas)
 from app.core.config import get_settings
 from app.db.base import Base
 from app.modules.logistics import models as logistics_models  # noqa: F401  (registra tablas aditivas)
+from app.modules.logistics import rbac_models as logistics_rbac_models  # noqa: F401  (registra tablas RBAC/QR)
 
 target_metadata = Base.metadata
 url = get_settings().database_url

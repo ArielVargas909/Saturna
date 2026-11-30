@@ -7,8 +7,9 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
-from app.core.deps import DB, CurrentTenant, CurrentUser, Owner
+from app.core.deps import DB
 from app.core.timeutil import utcnow
+from app.models import Tenant
 from app.modules.logistics import partners as partners_svc
 from app.modules.logistics import pricing, qr_delivery, service
 from app.modules.logistics.models import (
@@ -39,6 +40,7 @@ from app.modules.logistics.schemas import (
     ValidateDeliveryPINIn,
     ValidateDeliveryQRIn,
 )
+from app.modules.logistics.superadmin_auth import CurrentSuperAdmin
 
 router = APIRouter(tags=["logistics"])
 
@@ -57,6 +59,11 @@ def get_feature_flags():
         couriers=s.feature_couriers,
         partner_directory=s.feature_partner_directory,
         logistics_admin=s.feature_logistics_admin,
+        superadmin_panel=s.feature_superadmin_panel,
+        intake_qr=s.feature_intake_qr,
+        partner_ops_panel=s.feature_partner_ops_panel,
+        courier_portal=s.feature_courier_portal,
+        qr_events=s.feature_qr_events,
         updated_at=utcnow(),
     )
 
@@ -66,14 +73,26 @@ def get_feature_flags():
 def quote_pickup(data: PickupQuoteIn):
     _require_flag("feature_first_mile_pickup", "recojo primera milla")
     q = pricing.quote_pickup(**data.model_dump())
-    return {k: v for k, v in q.items() if k != "_decimals"}
+    return {
+        "tipo_vendedor": q["tipo_vendedor"],
+        "zona": q["zona"],
+        "en_radio_urbano_consolidado": q["en_radio_urbano_consolidado"],
+        "total_bs": q["desglose_bs"]["total"],
+        "moneda": "Bs",
+    }
 
 
 @router.post("/logistics/quote/delivery")
 def quote_delivery(data: DeliveryQuoteIn):
     _require_flag("feature_last_mile_delivery", "entrega última milla")
     q = pricing.quote_delivery(**data.model_dump())
-    return {k: v for k, v in q.items() if k != "_decimals"}
+    return {
+        "vehiculo": q["vehiculo"],
+        "zona": q["zona"],
+        "horario_nocturno": q["horario_nocturno"],
+        "total_bs": q["desglose_bs"]["total"],
+        "moneda": "Bs",
+    }
 
 
 @router.get("/logistics/partners")
@@ -117,17 +136,27 @@ def create_pickup(data: PickupCreateIn, db: DB):
         partner_center_id=data.partner_center_id,
         destination_center_name=data.destination_center_name,
         package_description=data.package_description,
+        buyer_name=data.buyer_name,
+        buyer_phone=data.buyer_phone,
+        buyer_zone=data.buyer_zone,
+        buyer_address=data.buyer_address,
+        declared_content=data.declared_content,
+        cod_on_delivery=data.cod_on_delivery,
+        cod_amount_bs=data.cod_amount_bs,
         center_fee_bs=data.center_fee_bs,
         optional_delivery_fee_bs=data.optional_delivery_fee_bs,
     )
-    return {
+    out = {
         "pickup_id": pickup.id,
         "request_id": req.id,
         "code": req.code,
         "status": pickup.status,
         "destination_center_name": req.destination_center_name,
-        "desglose_bs": quote["desglose_bs"],
+        "total_bs": quote["desglose_bs"]["total"],
     }
+    if quote.get("qr_ingreso_token"):
+        out["qr_ingreso_token"] = quote["qr_ingreso_token"]
+    return out
 
 
 # ---------------- Entregas a domicilio (Última Milla) ----------------
@@ -153,7 +182,7 @@ def create_delivery(data: DeliveryCreateIn, db: DB):
         "code": req.code,
         "package_id": delivery.package_id,
         "status": delivery.status,
-        "desglose_bs": quote["desglose_bs"],
+        "total_bs": quote["desglose_bs"]["total"],
     }
 
 
@@ -286,7 +315,7 @@ def _serialize_delivery(d: Delivery, evidences: list[TransferEvidence]) -> dict:
 
 
 @router.get("/admin/logistics/overview")
-def admin_overview(db: DB, _owner: Owner, _tenant: CurrentTenant):
+def admin_overview(db: DB, _admin: CurrentSuperAdmin):
     _require_flag("feature_logistics_admin", "panel admin logística")
     pickups = db.scalars(
         select(Pickup)
@@ -380,27 +409,27 @@ def admin_overview(db: DB, _owner: Owner, _tenant: CurrentTenant):
 
 
 @router.post("/admin/logistics/pickups/{pickup_id}/assign")
-def admin_assign_pickup(pickup_id: int, data: AssignCourierIn, db: DB, owner: Owner):
+def admin_assign_pickup(pickup_id: int, data: AssignCourierIn, db: DB, _admin: CurrentSuperAdmin):
     _require_flag("feature_logistics_admin", "panel admin logística")
-    p = service.assign_pickup_courier(db, pickup_id, data.courier_id, admin_user_id=owner.id)
+    p = service.assign_pickup_courier(db, pickup_id, data.courier_id, admin_user_id=None)
     return {"ok": True, "pickup_id": p.id, "courier_id": p.courier_id, "status": p.status}
 
 
 @router.post("/admin/logistics/deliveries/{delivery_id}/assign")
-def admin_assign_delivery(delivery_id: int, data: AssignCourierIn, db: DB, owner: Owner):
+def admin_assign_delivery(delivery_id: int, data: AssignCourierIn, db: DB, _admin: CurrentSuperAdmin):
     _require_flag("feature_logistics_admin", "panel admin logística")
-    d = service.assign_delivery_courier(db, delivery_id, data.courier_id, admin_user_id=owner.id)
+    d = service.assign_delivery_courier(db, delivery_id, data.courier_id, admin_user_id=None)
     return {"ok": True, "delivery_id": d.id, "courier_id": d.courier_id, "status": d.status}
 
 
 @router.patch("/admin/logistics/couriers/{courier_id}")
-def admin_update_courier(courier_id: int, data: CourierStatusPatch, db: DB, owner: Owner):
+def admin_update_courier(courier_id: int, data: CourierStatusPatch, db: DB, _admin: CurrentSuperAdmin):
     _require_flag("feature_logistics_admin", "panel admin logística")
     c = service.set_courier_status(
         db,
         courier_id,
         status=data.status,
-        admin_user_id=owner.id,
+        admin_user_id=None,
         notes=data.notes,
         unblock=data.unblock,
     )
@@ -408,24 +437,24 @@ def admin_update_courier(courier_id: int, data: CourierStatusPatch, db: DB, owne
 
 
 @router.post("/admin/logistics/partners", status_code=201)
-def admin_create_partner(data: PartnerCreateIn, db: DB, _owner: Owner, tenant: CurrentTenant):
+def admin_create_partner(data: PartnerCreateIn, db: DB, _admin: CurrentSuperAdmin):
     _require_flag("feature_logistics_admin", "panel admin logística")
-    c = partners_svc.create_partner(db, data, tenant_id=tenant.id)
+    first_tenant = db.scalar(select(Tenant).order_by(Tenant.id))
+    c = partners_svc.create_partner(db, data, tenant_id=first_tenant.id if first_tenant else None)
     return partners_svc.serialize_partner(c)
 
 
 @router.patch("/admin/logistics/partners/{partner_id}")
-def admin_update_partner(partner_id: int, data: PartnerUpdateIn, db: DB, _owner: Owner):
+def admin_update_partner(partner_id: int, data: PartnerUpdateIn, db: DB, _admin: CurrentSuperAdmin):
     _require_flag("feature_logistics_admin", "panel admin logística")
     c = partners_svc.update_partner(db, partner_id, data)
     return partners_svc.serialize_partner(c)
 
 
 @router.post("/admin/logistics/incidents", status_code=201)
-def admin_create_incident(data: IncidentCreateIn, db: DB, _user: CurrentUser, tenant: CurrentTenant):
+def admin_create_incident(data: IncidentCreateIn, db: DB, _admin: CurrentSuperAdmin):
     _require_flag("feature_logistics_admin", "panel admin logística")
     inc = LogisticsIncident(
-        tenant_id=tenant.id,
         order_kind=data.order_kind,
         order_id=data.order_id,
         courier_id=data.courier_id,
@@ -440,7 +469,7 @@ def admin_create_incident(data: IncidentCreateIn, db: DB, _user: CurrentUser, te
 
 
 @router.patch("/admin/logistics/incidents/{incident_id}")
-def admin_patch_incident(incident_id: int, data: IncidentPatchIn, db: DB, _owner: Owner):
+def admin_patch_incident(incident_id: int, data: IncidentPatchIn, db: DB, _admin: CurrentSuperAdmin):
     _require_flag("feature_logistics_admin", "panel admin logística")
     inc = db.get(LogisticsIncident, incident_id)
     if inc is None:
@@ -451,6 +480,9 @@ def admin_patch_incident(incident_id: int, data: IncidentPatchIn, db: DB, _owner
 
 
 @router.post("/admin/logistics/demo-60s")
-def admin_run_demo_60s(db: DB, owner: Owner, tenant: CurrentTenant):
+def admin_run_demo_60s(db: DB, _admin: CurrentSuperAdmin):
     _require_flag("feature_logistics_admin", "panel admin logística")
-    return service.run_demo_60s(db, tenant, owner.id)
+    tenant = db.scalar(select(Tenant).where(Tenant.status == "active").order_by(Tenant.id))
+    if tenant is None:
+        raise HTTPException(404, "No hay paquetería activa para ejecutar la demo")
+    return service.run_demo_60s(db, tenant, admin_user_id=None)

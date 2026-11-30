@@ -10,30 +10,42 @@ import PackagesPage from "../features/packages/PackagesPage";
 import SettingsPage from "../features/settings/SettingsPage";
 import TeamPage from "../features/team/TeamPage";
 
-// Carga diferida: gráficas y escáner pesan más y no se necesitan al iniciar sesión.
+// Carga diferida: gráficas, escáner y portales independientes RBAC.
 const DashboardPage = lazy(() => import("../features/dashboard/DashboardPage"));
 const ScannerPage = lazy(() => import("../features/scanner/ScannerPage"));
-const LogisticsAdminPage = lazy(() => import("../features/logistics/LogisticsAdminPage"));
+const PartnerOpsPage = lazy(() => import("../features/partnerOps/PartnerOpsPage"));
+const SuperAdminPage = lazy(() => import("../features/superadmin/SuperAdminPage"));
+const CourierPortalPage = lazy(() => import("../features/courierPortal/CourierPortalPage"));
 
-export default function App() {
+function TenantRoutes() {
   const { user, loading } = useAuth();
   if (loading) return <Loading />;
   if (!user) return <LoginPage />;
   const owner = user.role === "owner";
   return (
+    <Routes>
+      <Route element={<Layout />}>
+        <Route index element={<DashboardPage />} />
+        <Route path="packages" element={<PackagesPage />} />
+        <Route path="packages/:id" element={<PackageDetailPage />} />
+        <Route path="scanner" element={<ScannerPage />} />
+        <Route path="agent" element={<AgentPage />} />
+        <Route path="partner-ops" element={<PartnerOpsPage />} />
+        {owner && <Route path="team" element={<TeamPage />} />}
+        {owner && <Route path="settings" element={<SettingsPage />} />}
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Route>
+    </Routes>
+  );
+}
+
+export default function App() {
+  return (
     <Suspense fallback={<Loading />}>
       <Routes>
-        <Route element={<Layout />}>
-          <Route index element={<DashboardPage />} />
-          <Route path="packages" element={<PackagesPage />} />
-          <Route path="packages/:id" element={<PackageDetailPage />} />
-          <Route path="scanner" element={<ScannerPage />} />
-          <Route path="agent" element={<AgentPage />} />
-          {owner && <Route path="logistics" element={<LogisticsAdminPage />} />}
-          {owner && <Route path="team" element={<TeamPage />} />}
-          {owner && <Route path="settings" element={<SettingsPage />} />}
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Route>
+        <Route path="/superadmin" element={<SuperAdminPage />} />
+        <Route path="/courier" element={<CourierPortalPage />} />
+        <Route path="/*" element={<TenantRoutes />} />
       </Routes>
     </Suspense>
   );

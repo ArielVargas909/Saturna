@@ -12,6 +12,7 @@ from app.modules.ai_agent import service as agent_svc
 from app.modules.ai_agent import tools as agent_tools
 from app.modules.logistics import pricing
 from app.modules.logistics.models import Courier, LogisticsIncident, PlatformCommission
+from app.modules.logistics.superadmin_auth import create_superadmin_account, create_superadmin_token
 from app.modules.qr import service as qr_svc
 
 
@@ -32,18 +33,28 @@ def _setup_owner(client):
     return {"Authorization": f"Bearer {token}"}
 
 
+def _setup_superadmin():
+    with SessionLocal() as db:
+        admin = create_superadmin_account(
+            db,
+            email="supertest@saturna.com",
+            name="Super Test",
+            password="SuperPassword2026!",
+        )
+        token = create_superadmin_token(admin.id)
+    return {"Authorization": f"Bearer {token}"}
+
+
 def test_pickup_and_delivery_deterministic_pricing():
-    # Recojo local comercial dentro del radio consolidado (Centro) -> Bs 8 base + Bs 3 comisión = Bs 11
     q_local = pricing.quote_pickup(seller_type="local_comercial", zone="Centro", extra_km=4.0, weight_kg=2.0)
     d1 = q_local["desglose_bs"]
     assert d1["tarifa_base_recojo"] == 8.0
-    assert d1["recargo_distancia"] == 0.0  # dentro de radio urbano consolidado
+    assert d1["recargo_distancia"] == 0.0
     assert d1["recargo_peso_volumen"] == 0.0
     assert d1["recargo_lote"] == 0.0
     assert d1["comision_plataforma"] == 3.0
     assert d1["total"] == 11.0
 
-    # Recojo domicilio particular fuera de radio (Calacoto, 4km), 6kg, 3 artículos, ventana restringida, paquetería Bs 7
     q_home = pricing.quote_pickup(
         seller_type="domicilio_particular",
         zone="Calacoto",
@@ -55,36 +66,35 @@ def test_pickup_and_delivery_deterministic_pricing():
     )
     d2 = q_home["desglose_bs"]
     assert d2["tarifa_base_recojo"] == 12.0
-    assert d2["recargo_distancia"] == 6.0  # 4 * 1.5
-    assert d2["recargo_peso_volumen"] == 3.0  # > 5 kg
-    assert d2["recargo_lote"] == 2.0  # 2 artículos adicionales * Bs 1
+    assert d2["recargo_distancia"] == 6.0
+    assert d2["recargo_peso_volumen"] == 3.0
+    assert d2["recargo_lote"] == 2.0
     assert d2["recargo_ventana_horaria"] == 3.0
     assert d2["subtotal_recojo_repartidor"] == 26.0
     assert d2["tarifa_paqueteria"] == 7.0
     assert d2["comision_plataforma"] == 3.0
     assert d2["total"] == 36.0
 
-    # Entrega a domicilio en bici, 2 km adicionales, horario nocturno (+Bs 4) + comisión Bs 3
     q_del = pricing.quote_delivery(vehicle_type="bici", zone="Sopocachi", extra_km=2.0, is_night=True)
     dd = q_del["desglose_bs"]
     assert dd["tarifa_base_entrega"] == 10.0
-    assert dd["recargo_distancia"] == 4.0  # 2 * 2.0
+    assert dd["recargo_distancia"] == 4.0
     assert dd["recargo_nocturno"] == 4.0
     assert dd["subtotal_entrega_repartidor"] == 18.0
     assert dd["comision_plataforma"] == 3.0
     assert dd["total"] == 21.0
 
-    # Entrega en moto de día sin km adicionales -> Bs 12 + Bs 3 comisión = Bs 15
     q_moto = pricing.quote_delivery(vehicle_type="moto", zone="Miraflores", extra_km=0.0, is_night=False)
     assert q_moto["desglose_bs"]["tarifa_base_entrega"] == 12.0
     assert q_moto["desglose_bs"]["total"] == 15.0
 
 
 def test_partner_directory_curated_only_and_correos_benchmark(client):
-    headers = _setup_owner(client)
+    _setup_owner(client)
+    super_headers = _setup_superadmin()
     res = client.post(
         "/admin/logistics/partners",
-        headers=headers,
+        headers=super_headers,
         json={
             "name": "Aliada Sopocachi Test",
             "zone": "Sopocachi",
@@ -100,7 +110,6 @@ def test_partner_directory_curated_only_and_correos_benchmark(client):
     )
     assert res.status_code == 201, res.text
 
-    # Consulta paquete ligero (1.5kg) -> incluye referencia Correos de Bolivia Bs 5 hasta 2kg
     light = client.get("/logistics/partners", params={"zone": "Sopocachi", "weight_kg": 1.5})
     assert light.status_code == 200
     body = light.json()
@@ -108,19 +117,20 @@ def test_partner_directory_curated_only_and_correos_benchmark(client):
     assert body["aliadas"][0]["precio_rango_peso"]["weight_tier"] == "1-2kg"
     assert body["referencia_comparativa"]["tarifa_ventanilla_bs"] == 5.0
 
-    # Consulta paquetería NO aliada -> no inventa precio y devuelve aviso explícito
     unknown = client.get("/logistics/partners", params={"q": "Paquetería Fantasma XYZ", "weight_kg": 4.0})
     assert unknown.status_code == 200
     ubody = unknown.json()
     assert ubody["es_aliada_encontrada"] is False
     assert "no es una paquetería aliada" in ubody["aviso_no_aliada"]
-    assert "referencia_comparativa" not in ubody  # > 2kg
+    assert "referencia_comparativa" not in ubody
 
 
-def test_pickup_courier_lifecycle_privacy_and_rating_block(client):
-    headers = _setup_owner(client)
+def test_pickup_courier_lifecycle_privacy_and_rating_block(client, monkeypatch):
+    _setup_owner(client)
+    super_headers = _setup_superadmin()
+    # Desactiva temporalmente QR de ingreso obligatorio para validar el flujo de evidencia fotográfica directa
+    monkeypatch.setattr(get_settings(), "feature_intake_qr", False)
 
-    # 1. Registro de repartidor (pendiente_verificacion) con CI, REJAP y vehículo
     rc = client.post(
         "/logistics/couriers/register",
         json={
@@ -139,7 +149,6 @@ def test_pickup_courier_lifecycle_privacy_and_rating_block(client):
     assert rc.json()["status"] == "pendiente_verificacion"
     assert len(rc.json()["documents"]) == 3
 
-    # 2. Vendedor crea pedido de recojo
     rp = client.post(
         "/logistics/pickups",
         json={
@@ -155,21 +164,33 @@ def test_pickup_courier_lifecycle_privacy_and_rating_block(client):
     )
     assert rp.status_code == 201, rp.text
     pickup_id = rp.json()["pickup_id"]
-    assert rp.json()["desglose_bs"]["tarifa_base_recojo"] == 12.0
-    assert rp.json()["desglose_bs"]["recargo_lote"] == 1.0
-    assert rp.json()["desglose_bs"]["comision_plataforma"] == 3.0
+    # Vendedor recibe SOLO total_bs (Bs 12 base + Bs 1 lote + Bs 3 comisión = Bs 16), sin desglose interno
+    assert rp.json()["total_bs"] == 16.0
+    assert "desglose_bs" not in rp.json()
 
-    # No se puede asignar repartidor pendiente de verificación
-    r_fail = client.post(f"/admin/logistics/pickups/{pickup_id}/assign", headers=headers, json={"courier_id": courier_id})
+    r_fail = client.post(
+        f"/admin/logistics/pickups/{pickup_id}/assign",
+        headers=super_headers,
+        json={"courier_id": courier_id},
+    )
     assert r_fail.status_code == 409
 
-    # 3. Admin aprueba repartidor y lo asigna
-    assert client.patch(f"/admin/logistics/couriers/{courier_id}", headers=headers, json={"status": "activo"}).status_code == 200
-    r_assign = client.post(f"/admin/logistics/pickups/{pickup_id}/assign", headers=headers, json={"courier_id": courier_id})
+    assert (
+        client.patch(
+            f"/admin/logistics/couriers/{courier_id}",
+            headers=super_headers,
+            json={"status": "activo"},
+        ).status_code
+        == 200
+    )
+    r_assign = client.post(
+        f"/admin/logistics/pickups/{pickup_id}/assign",
+        headers=super_headers,
+        json={"courier_id": courier_id},
+    )
     assert r_assign.status_code == 200
     assert r_assign.json()["status"] == "repartidor_asignado"
 
-    # Mientras está activo, el repartidor ve la dirección y teléfono del vendedor y NO tiene acceso a tools de paquetería
     assert "consultar_estado_paquete" not in [t["name"] for t in agent_tools.tool_schemas("courier")]
     assert "resumen_cobros" not in [t["name"] for t in agent_tools.tool_schemas("courier")]
     with SessionLocal() as db:
@@ -179,7 +200,6 @@ def test_pickup_courier_lifecycle_privacy_and_rating_block(client):
         assert active_view["recojos"][0]["direccion_recojo"] == "Calle Rosendo Gutiérrez 500"
         assert active_view["recojos"][0]["contacto_telefono"] == "59171112222"
 
-    # 4. Evidencia foto al recoger -> estado "recogido"
     e1 = client.post(
         "/logistics/evidence",
         json={
@@ -193,7 +213,6 @@ def test_pickup_courier_lifecycle_privacy_and_rating_block(client):
     assert e1.status_code == 201
     assert e1.json()["estado"] == "recogido"
 
-    # 5. Evidencia foto al entregar en paquetería -> "entregado_en_paqueteria" + comisión Bs 3 + datos de contacto ocultos
     e2 = client.post(
         "/logistics/evidence",
         json={
@@ -216,7 +235,6 @@ def test_pickup_courier_lifecycle_privacy_and_rating_block(client):
         comm = db.scalar(select(PlatformCommission).where(PlatformCommission.order_kind == "recojo"))
         assert comm is not None and comm.commission_bs == Decimal("3.00")
 
-    # 6. Calificación baja (< 4.0) bloquea al repartidor por 7 días
     rate = client.post(
         "/logistics/ratings",
         json={
@@ -236,9 +254,9 @@ def test_pickup_courier_lifecycle_privacy_and_rating_block(client):
 
 
 def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
-    headers = _setup_owner(client)
+    owner_headers = _setup_owner(client)
+    super_headers = _setup_superadmin()
 
-    # Crear repartidor aprobado
     rc = client.post(
         "/logistics/couriers/register",
         json={
@@ -250,22 +268,20 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
         },
     )
     cid = rc.json()["id"]
-    client.patch(f"/admin/logistics/couriers/{cid}", headers=headers, json={"status": "activo"})
+    client.patch(f"/admin/logistics/couriers/{cid}", headers=super_headers, json={"status": "activo"})
 
-    # Crear paquete en paquetería (flujo existente) y emitir QR de uso único
     pkg_res = client.post(
         "/packages",
-        headers=headers,
+        headers=owner_headers,
         json={"buyer_phone": "72223333", "buyer_name": "Carla Pérez", "sender": "Tienda Sur"},
     )
     assert pkg_res.status_code == 201
     pkg_id = pkg_res.json()["id"]
     pkg_code = pkg_res.json()["code"]
-    qr_res = client.post(f"/packages/{pkg_id}/qr", headers=headers)
+    qr_res = client.post(f"/packages/{pkg_id}/qr", headers=owner_headers)
     assert qr_res.status_code == 200
     qr_token = qr_res.json()["token"]
 
-    # Solicitar entrega a domicilio y asignar repartidor
     del_res = client.post(
         "/logistics/deliveries",
         json={
@@ -278,10 +294,11 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
         },
     )
     assert del_res.status_code == 201
+    assert "total_bs" in del_res.json()
+    assert "desglose_bs" not in del_res.json()
     delivery_id = del_res.json()["delivery_id"]
-    client.post(f"/admin/logistics/deliveries/{delivery_id}/assign", headers=headers, json={"courier_id": cid})
+    client.post(f"/admin/logistics/deliveries/{delivery_id}/assign", headers=super_headers, json={"courier_id": cid})
 
-    # QR inválido -> rechazo 409 + incidente registrado
     bad_qr = client.post(
         "/logistics/deliveries/validate-qr",
         json={"delivery_id": delivery_id, "courier_phone": "59175551111", "token": "token-falso-123"},
@@ -291,7 +308,6 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
         inc = db.scalar(select(LogisticsIncident).where(LogisticsIncident.incident_type == "qr_invalido"))
         assert inc is not None
 
-    # QR válido -> entrega registrada, QR invalidado, paquete ENTREGADO y comisión Bs 3
     ok_qr = client.post(
         "/logistics/deliveries/validate-qr",
         json={"delivery_id": delivery_id, "courier_phone": "59175551111", "token": qr_token},
@@ -300,7 +316,6 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
     assert ok_qr.json()["comision_plataforma_bs"] == 3.0
     assert ok_qr.json()["metodo_validacion"] == "qr"
 
-    # Re-escanear el mismo QR en mostrador o por repartidor falla (ya invalidado)
     again = client.post(
         "/logistics/deliveries/validate-qr",
         json={"delivery_id": delivery_id, "courier_phone": "59175551111", "token": qr_token},
@@ -310,10 +325,9 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
         pkg = db.get(Package, pkg_id)
         assert pkg is not None and pkg.state == "ENTREGADO"
 
-    # Flujo de respaldo: PIN de 6 dígitos
     pkg2 = client.post(
         "/packages",
-        headers=headers,
+        headers=owner_headers,
         json={"buyer_phone": "72224444", "buyer_name": "Diego Mamani", "sender": "Tienda Norte"},
     ).json()
     d2 = client.post(
@@ -327,14 +341,13 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
             "is_night": False,
         },
     ).json()
-    client.post(f"/admin/logistics/deliveries/{d2['delivery_id']}/assign", headers=headers, json={"courier_id": cid})
+    client.post(f"/admin/logistics/deliveries/{d2['delivery_id']}/assign", headers=super_headers, json={"courier_id": cid})
 
     pin_res = client.post(f"/logistics/deliveries/{d2['delivery_id']}/backup-pin", params={"buyer_phone": "72224444"})
     assert pin_res.status_code == 200
     pin = pin_res.json()["pin"]
     assert len(pin) == 6 and pin.isdigit()
 
-    # PIN incorrecto -> rechazado + incidente
     assert (
         client.post(
             "/logistics/deliveries/validate-pin",
@@ -343,7 +356,6 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
         == 409
     )
 
-    # PIN correcto -> entrega completada + invalidado tras uso
     ok_pin = client.post(
         "/logistics/deliveries/validate-pin",
         json={"delivery_id": d2["delivery_id"], "courier_phone": "59175551111", "pin": pin},
@@ -360,8 +372,9 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
 
 
 def test_demo_60s_and_feature_flags_toggle(client, monkeypatch):
-    headers = _setup_owner(client)
-    demo = client.post("/admin/logistics/demo-60s", headers=headers)
+    owner_headers = _setup_owner(client)
+    super_headers = _setup_superadmin()
+    demo = client.post("/admin/logistics/demo-60s", headers=super_headers)
     assert demo.status_code == 200, demo.text
     body = demo.json()
     assert body["ok"] is True
@@ -369,13 +382,11 @@ def test_demo_60s_and_feature_flags_toggle(client, monkeypatch):
     assert body["validacion_qr"]["ok"] is True
     assert body["validacion_qr"]["comision_plataforma_bs"] == 3.0
 
-    # Verificar que el overview admin reporta la comisión y entrega
-    ov = client.get("/admin/logistics/overview", headers=headers)
+    ov = client.get("/admin/logistics/overview", headers=super_headers)
     assert ov.status_code == 200
     assert ov.json()["summary"]["deliveries_total"] >= 1
     assert ov.json()["summary"]["total_commission_bs"] >= 3.0
 
-    # Al apagar feature flags, endpoints logísticos devuelven 404 y el flujo base sigue intacto
     s = get_settings()
     monkeypatch.setattr(s, "feature_first_mile_pickup", False)
     monkeypatch.setattr(s, "feature_last_mile_delivery", False)
@@ -386,25 +397,23 @@ def test_demo_60s_and_feature_flags_toggle(client, monkeypatch):
 
     assert client.post("/logistics/quote/pickup", json={"zone": "Centro"}).status_code == 404
     assert client.post("/logistics/quote/delivery", json={"zone": "Centro"}).status_code == 404
-    assert client.get("/admin/logistics/overview", headers=headers).status_code == 404
-    # Flujo base sigue respondiendo 200
-    assert client.get("/packages", headers=headers).status_code == 200
-    # Número desconocido con flags apagados devuelve mensaje clásico
+    assert client.get("/admin/logistics/overview", headers=super_headers).status_code == 404
+    assert client.get("/packages", headers=owner_headers).status_code == 200
     with SessionLocal() as db:
         reply = agent_svc.handle_message(db, "59179998877", "quiero cotizar recojo a domicilio")
         assert reply["reply"] == agent_svc.NO_PKG_MSG
-        assert qr_svc.hash_token("x")  # sanity check
+        assert qr_svc.hash_token("x")
 
 
 def test_whatsapp_agent_logistics_conversations_and_courier_photo(client, monkeypatch):
-    headers = _setup_owner(client)
+    _setup_owner(client)
+    super_headers = _setup_superadmin()
     s = get_settings()
     monkeypatch.setattr(s, "llm_api_key", "")
     monkeypatch.setattr(s, "gemini_api_key", "")
     monkeypatch.setattr(s, "whatsapp_token", "")
     monkeypatch.setattr(s, "whatsapp_phone_id", "")
 
-    # Crear repartidor aprobado
     rc = client.post(
         "/logistics/couriers/register",
         json={
@@ -416,16 +425,16 @@ def test_whatsapp_agent_logistics_conversations_and_courier_photo(client, monkey
         },
     )
     cid = rc.json()["id"]
-    client.patch(f"/admin/logistics/couriers/{cid}", headers=headers, json={"status": "activo"})
+    client.patch(f"/admin/logistics/couriers/{cid}", headers=super_headers, json={"status": "activo"})
 
     with SessionLocal() as db:
-        # Vendedor pide cotizar recojo por WhatsApp IA
         r_seller = agent_svc.handle_message(db, "59173334444", "Hola, quiero cotizar recojo a domicilio")
         assert r_seller["role"] == "seller"
         assert "cotizar_recojo" in r_seller["tools"]
-        assert "Bs 12.00" in r_seller["reply"]
+        # Solo muestra el total (Bs 15.00 = Bs 12 base + Bs 3 comisión), nunca desglose ni mención de comisión
+        assert "Bs 15.00" in r_seller["reply"]
+        assert "comisión" not in r_seller["reply"].lower()
 
-        # Repartidor envía foto de carnet (CI) por WhatsApp
         r_photo = agent_svc.handle_message(db, "59176660001", "[FOTO_WHATSAPP media_id=wa-ci-99] foto de mi carnet CI")
         assert r_photo["role"] == "courier"
         assert "adjuntar_documento_repartidor" in r_photo["tools"]

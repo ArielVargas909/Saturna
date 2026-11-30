@@ -8,11 +8,12 @@ from fastapi import HTTPException
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.config import get_settings
 from app.core.phone import normalize_phone
 from app.core.timeutil import to_local, utcnow
 from app.models import Package, Tenant
+from app.modules.logistics import intake_qr, pricing, qr_delivery
 from app.modules.logistics import partners as partners_svc
-from app.modules.logistics import pricing, qr_delivery
 from app.modules.logistics.models import (
     Courier,
     CourierDocument,
@@ -26,12 +27,13 @@ from app.modules.logistics.models import (
     Seller,
     TransferEvidence,
 )
+from app.modules.logistics.rbac_models import Buyer
 from app.modules.notifications import whatsapp
 from app.modules.packages import service as pkgs
 from app.modules.qr import service as qr_service
 
 ALPHABET = string.ascii_uppercase + string.digits
-ACTIVE_PICKUP_STATES = ("repartidor_asignado", "recogido")
+ACTIVE_PICKUP_STATES = ("repartidor_asignado", "recogido", "en_transito_a_paqueteria")
 ACTIVE_DELIVERY_STATES = ("asignado", "en_camino")
 RATING_MIN_AVG = 4.0
 RATING_BLOCK_DAYS = 7
@@ -170,7 +172,7 @@ def set_courier_status(
     courier_id: int,
     *,
     status: str,
-    admin_user_id: int,
+    admin_user_id: int | None = None,
     notes: str = "",
     unblock: bool = False,
 ) -> Courier:
@@ -223,6 +225,13 @@ def create_pickup_order(
     partner_center_id: int | None = None,
     destination_center_name: str = "",
     package_description: str = "",
+    buyer_name: str = "",
+    buyer_phone: str = "",
+    buyer_zone: str = "",
+    buyer_address: str = "",
+    declared_content: str = "",
+    cod_on_delivery: bool = False,
+    cod_amount_bs: Decimal = Decimal("0.00"),
     center_fee_bs: Decimal = Decimal("0.00"),
     optional_delivery_fee_bs: Decimal = Decimal("0.00"),
     tenant_id: int | None = None,
@@ -270,6 +279,29 @@ def create_pickup_order(
         optional_delivery_fee_bs=optional_delivery_fee_bs,
     )
     dec = quote["_decimals"]
+    buyer_id: int | None = None
+    norm_buyer_phone = ""
+    if buyer_phone.strip():
+        norm_buyer_phone = _clean_phone(buyer_phone)
+        buyer_row = db.scalar(select(Buyer).where(Buyer.phone == norm_buyer_phone))
+        if buyer_row is None:
+            buyer_row = Buyer(
+                phone=norm_buyer_phone,
+                name=(buyer_name or "Comprador").strip(),
+                zone=buyer_zone.strip(),
+                address=buyer_address.strip(),
+            )
+            db.add(buyer_row)
+            db.flush()
+        else:
+            if buyer_name.strip():
+                buyer_row.name = buyer_name.strip()
+            if buyer_zone.strip():
+                buyer_row.zone = buyer_zone.strip()
+            if buyer_address.strip():
+                buyer_row.address = buyer_address.strip()
+        buyer_id = buyer_row.id
+
     req = PickupRequest(
         code=_gen_code(db, PickupRequest, "REC"),
         tenant_id=tenant_id,
@@ -288,6 +320,14 @@ def create_pickup_order(
         partner_center_id=partner_center_id,
         destination_center_name=dest_name or seller.trusted_center_name or "Paquetería por confirmar",
         package_description=package_description.strip(),
+        buyer_id=buyer_id,
+        buyer_name=buyer_name.strip(),
+        buyer_phone=norm_buyer_phone,
+        buyer_zone=buyer_zone.strip(),
+        buyer_address=buyer_address.strip(),
+        declared_content=(declared_content or package_description).strip(),
+        cod_on_delivery=bool(cod_on_delivery),
+        cod_amount_bs=Decimal(str(cod_amount_bs or 0)),
         base_fee_bs=dec["base_fee_bs"],
         distance_fee_bs=dec["distance_fee_bs"],
         weight_volume_fee_bs=dec["weight_volume_fee_bs"],
@@ -307,6 +347,9 @@ def create_pickup_order(
     db.commit()
     db.refresh(req)
     db.refresh(pickup)
+    if get_settings().feature_intake_qr:
+        intake_token, _ = intake_qr.issue_intake_qr(db, pickup.id)
+        quote["qr_ingreso_token"] = intake_token
     return req, pickup, quote
 
 
@@ -517,6 +560,23 @@ def record_transfer_evidence(
                 f"y va rumbo a {order.request.destination_center_name}.",
             )
         elif stage == "repartidor_paqueteria":
+            if get_settings().feature_intake_qr and order.intake_qr_validated_at is None:
+                order.status = "en_transito_a_paqueteria"
+                db.commit()
+                return {
+                    "ok": True,
+                    "evidence_id": ev.id,
+                    "order_kind": "pickup",
+                    "order_id": order.id,
+                    "codigo": order.request.code,
+                    "estado": order.status,
+                    "etapa": stage,
+                    "requiere_qr_ingreso": True,
+                    "mensaje": (
+                        "Foto registrada, pero falta que el encargado de la paquetería escanee el QR de ingreso "
+                        "para confirmar la recepción."
+                    ),
+                }
             order.status = "entregado_en_paqueteria"
             order.delivered_to_center_at = now
             existing_comm = db.scalar(
@@ -805,7 +865,7 @@ def get_order_status(db: Session, *, code: str = "", phone: str = "") -> dict:
     return {"error": "No encontré pedidos de recojo ni entrega con esos datos."}
 
 
-def run_demo_60s(db: Session, tenant: Tenant, admin_user_id: int) -> dict:
+def run_demo_60s(db: Session, tenant: Tenant, admin_user_id: int | None = None) -> dict:
     """Ejecuta de extremo a extremo el guión de demostración de 60 segundos para feria."""
     demo_buyer_phone = "59178880001"
     demo_courier_phone = "59179990001"

@@ -189,14 +189,18 @@ def confirm_delivery(
     method: str | None,
     amount: Decimal | None,
 ) -> Package:
-    qr, pkg = lookup(db, tenant.id, token)
+    try:
+        qr, pkg = lookup(db, tenant.id, token)
+    except HTTPException as exc:
+        _safe_log_retiro_qr_event(db, None, user_id, "invalido", str(exc.detail))
+        raise
     fees = pkgs.compute_fees(tenant, pkg)
     paid_before = db.scalar(
         select(Payment.id).where(Payment.package_id == pkg.id, Payment.tenant_id == tenant.id)
     )
     if fees["total"] > 0 and method is None and paid_before is None:
         raise HTTPException(422, "Registra el cobro de la custodia (efectivo o QR) antes de entregar")
-    return deliver_package(
+    delivered = deliver_package(
         db,
         tenant,
         pkg,
@@ -206,3 +210,32 @@ def confirm_delivery(
         via="qr",
         confirm_payment=method is not None or paid_before is not None,
     )
+    _safe_log_retiro_qr_event(db, delivered.id, user_id, "valido", "Retiro en mostrador confirmado con QR")
+    return delivered
+
+
+def _safe_log_retiro_qr_event(
+    db: Session,
+    package_id: int | None,
+    user_id: int,
+    result: str,
+    reason: str,
+) -> None:
+    """Hook aditivo protegido por FEATURE_QR_EVENTS: nunca interrumpe el flujo actual de entrega en mostrador."""
+    try:
+        from app.modules.logistics import intake_qr
+
+        intake_qr.log_qr_event(
+            db,
+            order_kind="package",
+            order_id=package_id,
+            package_id=package_id,
+            qr_type="retiro",
+            scanned_by_role="paqueteria",
+            scanned_by_id=user_id,
+            result=result,
+            reason=reason,
+            commit=True,
+        )
+    except Exception:
+        db.rollback()

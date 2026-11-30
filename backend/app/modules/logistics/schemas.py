@@ -35,6 +35,13 @@ class PickupCreateIn(PickupQuoteIn):
     partner_center_id: int | None = None
     destination_center_name: str = Field(default="", max_length=140)
     package_description: str = Field(default="", max_length=240)
+    buyer_name: str = Field(default="", max_length=120)
+    buyer_phone: str = Field(default="", max_length=25)
+    buyer_zone: str = Field(default="", max_length=80)
+    buyer_address: str = Field(default="", max_length=240)
+    declared_content: str = Field(default="", max_length=300)
+    cod_on_delivery: bool = False
+    cod_amount_bs: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
 
 
 class DeliveryQuoteIn(BaseModel):
@@ -155,4 +162,9 @@ class FeatureFlagsOut(BaseModel):
     couriers: bool
     partner_directory: bool
     logistics_admin: bool
+    superadmin_panel: bool = True
+    intake_qr: bool = True
+    partner_ops_panel: bool = True
+    courier_portal: bool = True
+    qr_events: bool = True
     updated_at: datetime | None = None

@@ -40,6 +40,12 @@ class Settings(BaseSettings):
     feature_couriers: bool = True
     feature_partner_directory: bool = True
     feature_logistics_admin: bool = True
+    feature_superadmin_panel: bool = True
+    feature_intake_qr: bool = True
+    feature_partner_ops_panel: bool = True
+    feature_courier_portal: bool = True
+    feature_qr_events: bool = True
+    superadmin_jwt_secret: str = Field(default="", validation_alias="SUPERADMIN_JWT_SECRET")
     # Referencia interna de tipo de cambio (Bs/USD); nunca se muestra al usuario final
     internal_usd_bob_rate: float = 12.10
 

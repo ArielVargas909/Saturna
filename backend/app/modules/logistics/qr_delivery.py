@@ -13,11 +13,13 @@ from sqlalchemy.orm import Session
 from app.core.phone import normalize_phone
 from app.core.timeutil import to_local, utcnow
 from app.models import Package, QRToken
+from app.modules.logistics import intake_qr
 from app.modules.logistics.models import (
     Courier,
     Delivery,
     DeliveryRequest,
     LogisticsIncident,
+    Pickup,
     PinToken,
     PlatformCommission,
 )
@@ -144,6 +146,18 @@ def validate_qr_for_delivery(
         reason = "Este QR expiró o fue reemplazado."
 
     if reason is not None:
+        intake_qr.log_qr_event(
+            db,
+            order_kind="delivery",
+            order_id=delivery.id,
+            package_id=delivery.package_id,
+            qr_type="entrega_domicilio",
+            scanned_by_role="repartidor",
+            scanned_by_id=courier.id,
+            scanned_by_phone=courier.phone,
+            result="invalido",
+            reason=reason,
+        )
         _log_incident(
             db,
             tenant_id=req.tenant_id,
@@ -195,6 +209,22 @@ def validate_qr_for_delivery(
     delivery.qr_validated_at = now
     delivery.qr_validated_by_phone = courier.phone
     delivery.validation_method = "qr"
+    if delivery.package_id is not None:
+        linked_pickup = db.scalar(select(Pickup).where(Pickup.package_id == delivery.package_id))
+        if linked_pickup is not None:
+            linked_pickup.status = "entregado_al_comprador"
+    intake_qr.log_qr_event(
+        db,
+        order_kind="delivery",
+        order_id=delivery.id,
+        package_id=delivery.package_id,
+        qr_type="entrega_domicilio",
+        scanned_by_role="repartidor",
+        scanned_by_id=courier.id,
+        scanned_by_phone=courier.phone,
+        result="valido",
+        reason=f"Entrega a domicilio {req.code} validada con QR",
+    )
     comm = _record_delivery_commission(db, delivery, req)
     db.commit()
 
@@ -309,6 +339,18 @@ def validate_pin_for_delivery(
         reason = "Este PIN de respaldo expiró."
 
     if reason is not None:
+        intake_qr.log_qr_event(
+            db,
+            order_kind="delivery",
+            order_id=delivery.id,
+            package_id=delivery.package_id,
+            qr_type="pin_respaldo",
+            scanned_by_role="repartidor",
+            scanned_by_id=courier.id,
+            scanned_by_phone=courier.phone,
+            result="invalido",
+            reason=reason,
+        )
         _log_incident(
             db,
             tenant_id=req.tenant_id,
@@ -355,6 +397,22 @@ def validate_pin_for_delivery(
     delivery.qr_validated_at = now
     delivery.qr_validated_by_phone = courier.phone
     delivery.validation_method = "pin"
+    if delivery.package_id is not None:
+        linked_pickup = db.scalar(select(Pickup).where(Pickup.package_id == delivery.package_id))
+        if linked_pickup is not None:
+            linked_pickup.status = "entregado_al_comprador"
+    intake_qr.log_qr_event(
+        db,
+        order_kind="delivery",
+        order_id=delivery.id,
+        package_id=delivery.package_id,
+        qr_type="pin_respaldo",
+        scanned_by_role="repartidor",
+        scanned_by_id=courier.id,
+        scanned_by_phone=courier.phone,
+        result="valido",
+        reason=f"Entrega a domicilio {req.code} validada con PIN de respaldo",
+    )
     comm = _record_delivery_commission(db, delivery, req)
     db.commit()
 

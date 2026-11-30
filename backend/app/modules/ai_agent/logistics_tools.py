@@ -21,7 +21,16 @@ LOGISTICS_INTENT_RE = re.compile(
     r"quiero ser repartidor|soy repartidor|registrarme como repartidor|"
     r"entrega a domicilio|env[ií]o a domicilio|manden a mi casa|lleven a mi casa|delivery|"
     r"paqueter[ií]a aliada|recomienda.*paqueter|correos de bolivia|"
+    r"cu[aá]nto gana la plataforma|cu[aá]nto es de paqueter[ií]a|comisi[oó]n|"
     r"\bREC-[A-Z0-9]{6}\b|\bENT-[A-Z0-9]{6}\b|pin de respaldo|calificar repartidor)",
+    re.I,
+)
+SENSITIVE_PLATFORM_RE = re.compile(
+    r"(cu[aá]nto gana la plataforma|cu[aá]nto ganas|tu comisi[oó]n|comisi[oó]n de la plataforma|ingresos de la plataforma)",
+    re.I,
+)
+SENSITIVE_CENTER_RE = re.compile(
+    r"(cu[aá]nto es de paqueter[ií]a|desglose.*paqueter|cu[aá]nto cobra la paqueter[ií]a)",
     re.I,
 )
 
@@ -97,7 +106,16 @@ def cotizar_recojo(
         center_fee_bs=_to_dec(tarifa_paqueteria_bs),
         optional_delivery_fee_bs=_to_dec(entrega_opcional_bs),
     )
-    return {k: v for k, v in q.items() if k != "_decimals"}
+    # RBAC: vendedor/cliente SOLO recibe el total (jamás comisión ni desglose de paquetería)
+    return {
+        "total_bs": q["desglose_bs"]["total"],
+        "moneda": "Bs",
+        "zona": q["zona"],
+        "tipo_vendedor": q["tipo_vendedor"],
+        "peso_kg": q["peso_kg"],
+        "cantidad_articulos": q["cantidad_articulos"],
+        "nota": "Muestra solo el total del servicio completo en tono boliviano natural, sin desglose interno.",
+    }
 
 
 def cotizar_entrega(
@@ -118,7 +136,15 @@ def cotizar_entrega(
         is_night=is_night,
         center_fee_bs=_to_dec(tarifa_paqueteria_bs),
     )
-    return {k: v for k, v in q.items() if k != "_decimals"}
+    # RBAC: cliente final SOLO recibe el total de entrega (jamás comisiones ni tarifas internas)
+    return {
+        "total_bs": q["desglose_bs"]["total"],
+        "moneda": "Bs",
+        "vehiculo": q["vehiculo"],
+        "zona": q["zona"],
+        "horario_nocturno": q["horario_nocturno"],
+        "nota": "Muestra solo el total de la entrega a domicilio, sin desglosar comisiones ni paquetería.",
+    }
 
 
 def recomendar_paqueteria(ctx, zona: str = "", peso_kg: float = 1.0, nombre_consulta: str = "") -> dict:
@@ -183,6 +209,13 @@ def crear_pedido_recojo(
     paqueteria_destino: str = "",
     partner_center_id: str = "",
     descripcion: str = "",
+    comprador_nombre: str = "",
+    comprador_telefono: str = "",
+    comprador_zona: str = "",
+    comprador_direccion: str = "",
+    contenido: str = "",
+    cobro_destino: bool = False,
+    monto_cobro_destino_bs: float = 0.0,
     tarifa_paqueteria_bs: float = 0.0,
 ) -> dict:
     if not get_settings().feature_first_mile_pickup:
@@ -207,20 +240,30 @@ def crear_pedido_recojo(
             partner_center_id=pid,
             destination_center_name=paqueteria_destino,
             package_description=descripcion,
+            buyer_name=comprador_nombre,
+            buyer_phone=comprador_telefono,
+            buyer_zone=comprador_zona,
+            buyer_address=comprador_direccion,
+            declared_content=contenido or descripcion,
+            cod_on_delivery=_to_bool(cobro_destino, False),
+            cod_amount_bs=_to_dec(monto_cobro_destino_bs),
             center_fee_bs=_to_dec(tarifa_paqueteria_bs),
             tenant_id=ctx.tenant_id or ctx.tenant_scope,
         )
     except HTTPException as exc:
         return {"error": str(exc.detail)}
-    return {
+    out = {
         "ok": True,
         "pickup_id": pickup.id,
         "codigo": req.code,
         "estado": pickup.status,
         "paqueteria_destino": req.destination_center_name,
-        "desglose_bs": quote["desglose_bs"],
+        "total_bs": quote["desglose_bs"]["total"],
         "nota": "Pedido confirmado. Enseguida asignamos un repartidor verificado y te avisamos por acá.",
     }
+    if quote.get("qr_ingreso_token"):
+        out["qr_ingreso_token"] = quote["qr_ingreso_token"]
+    return out
 
 
 def crear_pedido_entrega(
@@ -259,7 +302,7 @@ def crear_pedido_entrega(
         "codigo": req.code,
         "estado": delivery.status,
         "vehiculo": req.vehicle_type,
-        "desglose_bs": quote["desglose_bs"],
+        "total_bs": quote["desglose_bs"]["total"],
         "nota": "Entrega a domicilio confirmada. Ten listo tu QR de uso único cuando llegue el repartidor.",
     }
 
@@ -361,7 +404,9 @@ def validar_qr(ctx, token: str = "", delivery_id: int = 0) -> dict:
                 did = active_d.id
     if did <= 0:
         return {"error": "No encontré una entrega activa asignada a tu número."}
-    return qr_delivery.validate_qr_for_delivery(ctx.db, delivery_id=did, courier_phone=ctx.phone, token=token)
+    res = qr_delivery.validate_qr_for_delivery(ctx.db, delivery_id=did, courier_phone=ctx.phone, token=token)
+    res.pop("comision_plataforma_bs", None)
+    return res
 
 
 def generar_pin_respaldo(ctx, delivery_id: int = 0) -> dict:
@@ -398,7 +443,9 @@ def validar_pin(ctx, pin: str = "", delivery_id: int = 0) -> dict:
                 did = active_d.id
     if did <= 0:
         return {"error": "No encontré una entrega activa asignada a tu número."}
-    return qr_delivery.validate_pin_for_delivery(ctx.db, delivery_id=did, courier_phone=ctx.phone, pin=pin)
+    res = qr_delivery.validate_pin_for_delivery(ctx.db, delivery_id=did, courier_phone=ctx.phone, pin=pin)
+    res.pop("comision_plataforma_bs", None)
+    return res
 
 
 def registrar_evidencia(
@@ -592,6 +639,13 @@ LOGISTICS_SCHEMAS = {
                 "paqueteria_destino": {"type": "string"},
                 "partner_center_id": {"type": "integer"},
                 "descripcion": {"type": "string"},
+                "comprador_nombre": {"type": "string"},
+                "comprador_telefono": {"type": "string"},
+                "comprador_zona": {"type": "string"},
+                "comprador_direccion": {"type": "string"},
+                "contenido": {"type": "string"},
+                "cobro_destino": {"type": "boolean"},
+                "monto_cobro_destino_bs": {"type": "number"},
                 "tarifa_paqueteria_bs": {"type": "number"},
             },
             "required": ["direccion_recojo"],
@@ -752,11 +806,8 @@ def allowed_logistics_tools(role: str) -> list[str]:
             out.extend(["calificar_repartidor", "registrar_repartidor"])
         return out
     if role == "owner":
-        if s.feature_logistics_admin:
-            out.extend(["asignar_repartidor", "consultar_estado"])
-        if s.feature_partner_directory:
-            out.append("recomendar_paqueteria")
-        return out
+        # RBAC: la paquetería aliada solo consulta estado operativo; nunca precios de otras aliadas ni comisiones
+        return ["consultar_estado"] if s.feature_partner_ops_panel else []
     return out
 
 
@@ -765,11 +816,22 @@ def logistics_prompt_addon(role: str) -> str:
         return ""
     return (
         "\nCapas adicionales de logística (La Paz, Bolivia):\n"
-        "- Habla natural en español boliviano, sin menús numéricos rígidos ni formularios robóticos.\n"
-        "- Nunca inventes precios, tarifas ni paqueterías: usa SIEMPRE cotizar_recojo, cotizar_entrega o recomendar_paqueteria.\n"
-        "- Muestra el desglose completo (recojo/entrega + paquetería + comisión Bs 3) ANTES de confirmar un pedido.\n"
-        "- Si el usuario cambia de opinión en medio del chat (zona, vehículo, peso, cantidad), vuelve a cotizar.\n"
-        "- Si una herramienta devuelve un error, explícalo con claridad y calidez sin códigos técnicos.\n"
+        "- Habla natural en español boliviano cercano, sin menús numéricos ni formularios robóticos "
+        "(ej: 'Ya pues, te sale Bs 27 en total, ¿lo agendamos?').\n"
+        "- Nunca inventes precios, tarifas ni paqueterías: usa SIEMPRE cotizar_recojo, "
+        "cotizar_entrega o recomendar_paqueteria.\n"
+        "- Al registrar un envío del vendedor, extrae comprador, teléfono, zona, contenido, "
+        "peso y cobro en destino de su mensaje natural; "
+        "si falta algún dato, pregunta solo lo que falta.\n"
+        "- REGLA DE ORO DE INFORMACIÓN SENSIBLE: NUNCA reveles comisiones de la plataforma, cuánto cobra la paquetería, "
+        "desglose de paquetería, precios de otras aliadas ni ingresos de la plataforma. "
+        "Al vendedor y cliente muéstrales SOLO el TOTAL a pagar (o 'sin costo adicional' si retira en mostrador).\n"
+        "- Si preguntan '¿cuánto gana la plataforma conmigo?', responde: 'Esa información es interna, pero puedo ayudarte "
+        "con el estado de tu envío o cotizar un nuevo recojo'.\n"
+        "- Si preguntan '¿cuánto es de paquetería?', responde: 'El total incluye todo el servicio puerta a puerta; "
+        "el detalle interno lo maneja la paquetería directamente contigo si lo necesitas'.\n"
+        "- Si el usuario cambia de opinión a mitad del chat, recalcula llamando de nuevo a la tool.\n"
+        "- Si el backend devuelve error, explícalo con naturalidad sin códigos técnicos.\n"
         "- Nunca menciones tipo de cambio USD ni márgenes internos.\n"
         f"- Rol detectado del interlocutor: {role}."
     )
@@ -875,31 +937,39 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
         ref = " Referencia: Correos de Bolivia cobra Bs 5 hasta 2 kg en ventanilla." if r.get("referencia_comparativa") else ""
         return "Paqueterías aliadas disponibles:\n" + "\n".join(items) + ref, used
 
-    # Cotización de entrega a domicilio
+    # Blindaje estricto de información sensible (RBAC)
+    if SENSITIVE_PLATFORM_RE.search(text):
+        return (
+            "Esa información es interna, pero puedo ayudarte con el estado de tu envío o cotizar un nuevo recojo.",
+            used,
+        )
+    if SENSITIVE_CENTER_RE.search(text):
+        return (
+            "El total incluye todo el servicio puerta a puerta; el detalle interno lo maneja la paquetería "
+            "directamente contigo si lo necesitas.",
+            used,
+        )
+
+    # Cotización de entrega a domicilio (solo muestra el TOTAL)
     if re.search(r"entrega a domicilio|env[ií]o a domicilio|manden a mi casa|lleven a mi casa|delivery", t):
         veh = "bici" if "bici" in t else "moto"
         r = call("cotizar_entrega", vehiculo=veh, zona="Centro")
         if "error" in r:
             return r["error"], used
-        d = r["desglose_bs"]
         return (
-            f"Te cotizo la entrega a domicilio en {r['vehiculo']}: base Bs {d['tarifa_base_entrega']:.2f}, "
-            f"distancia Bs {d['recargo_distancia']:.2f}, nocturno Bs {d['recargo_nocturno']:.2f}, "
-            f"comisión plataforma Bs {d['comision_plataforma']:.2f}. Total estimado: Bs {d['total']:.2f}. "
-            "Si confirmas, pásame tu dirección exacta y zona en La Paz."
+            f"Ya pues, la entrega a domicilio en {r['vehiculo']} te sale Bs {r['total_bs']:.2f} en total. "
+            "¿Lo agendamos? Si confirmas, pásame tu dirección exacta y zona en La Paz."
         ), used
 
-    # Cotización de recojo a domicilio (vendedor)
+    # Cotización de recojo a domicilio (solo muestra el TOTAL, sin desglose interno)
     if re.search(r"recojo a domicilio|cotizar recojo|solicitar recojo|soy vendedor", t):
         stype = "local_comercial" if "local" in t or "tienda" in t else "domicilio_particular"
         r = call("cotizar_recojo", tipo_vendedor=stype, zona="Centro")
         if "error" in r:
             return r["error"], used
-        d = r["desglose_bs"]
         return (
-            f"Te cotizo el recojo ({r['tipo_vendedor'].replace('_', ' ')}): base Bs {d['tarifa_base_recojo']:.2f}, "
-            f"comisión plataforma Bs {d['comision_plataforma']:.2f}. Total recojo: Bs {d['total']:.2f} "
-            "(más tarifa de la paquetería que elijas). ¿Desde qué dirección y zona recogemos?"
+            f"Ya pues, el servicio de recojo te sale Bs {r['total_bs']:.2f} en total. "
+            "¿Lo agendamos? Pásame tu dirección, el nombre y teléfono del comprador, y qué lleva el paquete."
         ), used
 
     return None
