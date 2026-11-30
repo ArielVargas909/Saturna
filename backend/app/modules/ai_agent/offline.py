@@ -2,7 +2,7 @@
 Sirve para desarrollo/demo sin API key y como respaldo si el LLM falla."""
 import re
 
-from app.modules.ai_agent import tools
+from app.modules.ai_agent import logistics_tools, tools
 
 CODE = re.compile(r"SAT-[A-Z0-9]{6}", re.I)
 SCHEDULE_HINT = re.compile(
@@ -47,6 +47,11 @@ def _code_from_history(history: list[dict] | None) -> str:
 
 
 def respond(ctx: tools.Ctx, text: str, history: list[dict] | None = None) -> tuple[str, list[str]]:
+    if ctx.role in ("courier", "seller") or logistics_tools.LOGISTICS_INTENT_RE.search(text or ""):
+        res = logistics_tools.respond_offline_logistics(ctx, text)
+        if res is not None:
+            return res
+
     t = text.lower()
     m = CODE.search(text)
     code = m.group(0).upper() if m else ""

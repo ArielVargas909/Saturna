@@ -11,6 +11,8 @@ from app.db.session import engine
 from app.modules.ai_agent.router import router as agent_router
 from app.modules.analytics.router import router as analytics_router
 from app.modules.auth.router import router as auth_router
+from app.modules.logistics import models as logistics_models  # noqa: F401
+from app.modules.logistics.router import router as logistics_router
 from app.modules.notifications.router import router as notif_router
 from app.modules.notifications.service import dispatch_due_scheduled_qrs
 from app.modules.packages.router import router as packages_router
@@ -59,7 +61,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 for r in (auth_router, tenants_router, packages_router, qr_router, payments_router,
-          notif_router, analytics_router, agent_router):
+          notif_router, analytics_router, agent_router, logistics_router):
     app.include_router(r)
 
 

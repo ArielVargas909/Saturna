@@ -6,6 +6,7 @@ const NAV = [
   { to: "/packages", label: "Paquetes", icon: "▣" },
   { to: "/scanner", label: "Escanear QR", icon: "◈" },
   { to: "/agent", label: "Agente IA", icon: "✦" },
+  { to: "/logistics", label: "Logística", icon: "⇄", owner: true },
   { to: "/team", label: "Equipo", icon: "☻", owner: true },
   { to: "/settings", label: "Ajustes", icon: "⚙", owner: true },
 ];

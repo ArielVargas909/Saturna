@@ -330,3 +330,21 @@ def upload_media(png_bytes: bytes) -> SendResult:
     except httpx.HTTPError as exc:
         log.error("WhatsApp media fallo=%s", str(exc)[:150])
         return SendResult(False, detail=str(exc)[:150])
+
+
+def get_media_url(media_id: str) -> str | None:
+    """Consulta la URL temporal de un archivo multimedia subido por WhatsApp (evidencias/documentos)."""
+    if not media_id or is_mock():
+        return f"mock://media/{media_id}" if media_id else None
+    s = get_settings()
+    url = f"https://graph.facebook.com/{s.whatsapp_graph_version}/{media_id}"
+    headers = {"Authorization": f"Bearer {s.whatsapp_token}"}
+    try:
+        r = httpx.get(url, headers=headers, timeout=8)
+        if 200 <= r.status_code < 300:
+            data = r.json()
+            if isinstance(data, dict) and data.get("url"):
+                return str(data["url"])
+    except Exception as exc:
+        log.error("WhatsApp get_media_url fallo=%s", str(exc)[:150])
+    return None

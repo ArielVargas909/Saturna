@@ -119,6 +119,8 @@ def _format_pickup_summary(
         parts.append(f"Adjuntamos tu QR de retiro de un solo uso{exp_txt}.")
     else:
         parts.append("Responde a este chat con tu código para recibir tu QR de retiro.")
+    if get_settings().feature_last_mile_delivery:
+        parts.append("Puedes recoger en mostrador (QR) o pedir entrega a domicilio por este chat.")
     return " ".join(parts)
 
 

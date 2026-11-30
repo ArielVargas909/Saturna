@@ -13,6 +13,7 @@ import TeamPage from "../features/team/TeamPage";
 // Carga diferida: gráficas y escáner pesan más y no se necesitan al iniciar sesión.
 const DashboardPage = lazy(() => import("../features/dashboard/DashboardPage"));
 const ScannerPage = lazy(() => import("../features/scanner/ScannerPage"));
+const LogisticsAdminPage = lazy(() => import("../features/logistics/LogisticsAdminPage"));
 
 export default function App() {
   const { user, loading } = useAuth();
@@ -28,6 +29,7 @@ export default function App() {
           <Route path="packages/:id" element={<PackageDetailPage />} />
           <Route path="scanner" element={<ScannerPage />} />
           <Route path="agent" element={<AgentPage />} />
+          {owner && <Route path="logistics" element={<LogisticsAdminPage />} />}
           {owner && <Route path="team" element={<TeamPage />} />}
           {owner && <Route path="settings" element={<SettingsPage />} />}
           <Route path="*" element={<Navigate to="/" replace />} />

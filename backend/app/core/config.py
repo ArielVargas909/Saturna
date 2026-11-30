@@ -28,6 +28,20 @@ class Settings(BaseSettings):
     whatsapp_template_arrival: str = "aviso_llegada"
     whatsapp_template_lang: str = "es"
     whatsapp_graph_version: str = "v21.0"
+    whatsapp_template_pickup_assigned: str = "recojo_repartidor_asignado"
+    whatsapp_template_delivery_assigned: str = "entrega_repartidor_asignado"
+    whatsapp_template_delivery_completed: str = "entrega_completada"
+    whatsapp_template_courier_order: str = "nuevo_pedido_repartidor"
+    whatsapp_template_pickup_in_center: str = "paquete_entregado_paqueteria"
+
+    # Capas logísticas aditivas (feature flags — todas desactivables sin afectar el flujo base)
+    feature_first_mile_pickup: bool = True
+    feature_last_mile_delivery: bool = True
+    feature_couriers: bool = True
+    feature_partner_directory: bool = True
+    feature_logistics_admin: bool = True
+    # Referencia interna de tipo de cambio (Bs/USD); nunca se muestra al usuario final
+    internal_usd_bob_rate: float = 12.10
 
     # Modelo de lenguaje (vacío = agente offline por reglas; soporta Gemini y Anthropic)
     llm_api_key: str = ""

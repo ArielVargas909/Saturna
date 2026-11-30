@@ -1,0 +1,183 @@
+"""Cotizadores deterministas de primera milla (recojo) y última milla (entrega) para La Paz, Bolivia.
+
+Todas las tarifas están en bolivianos (Bs). El tipo de cambio interno (INTERNAL_USD_BOB_RATE)
+jamás se expone al usuario final.
+"""
+import unicodedata
+from datetime import datetime
+from decimal import ROUND_HALF_UP, Decimal
+
+from app.core.timeutil import to_local, utcnow
+
+CONSOLIDATED_URBAN_ZONES = (
+    "Centro",
+    "Miraflores",
+    "Sopocachi",
+    "San Pedro",
+    "San Jorge",
+)
+_CONSOLIDATED_NORM = {"centro", "miraflores", "sopocachi", "san pedro", "san jorge"}
+
+# Tarifas de recojo (primera milla)
+PICKUP_BASE_LOCAL_BS = Decimal("8.00")
+PICKUP_BASE_HOME_BS = Decimal("12.00")
+PICKUP_DISTANCE_PER_KM_BS = Decimal("1.50")
+PICKUP_HEAVY_OR_BULKY_BS = Decimal("3.00")
+PICKUP_EXTRA_ITEM_BS = Decimal("1.00")
+PICKUP_RESTRICTED_WINDOW_BS = Decimal("3.00")
+
+# Tarifas de entrega a domicilio (última milla)
+DELIVERY_BASE_MOTO_BS = Decimal("12.00")
+DELIVERY_BASE_BIKE_BS = Decimal("10.00")
+DELIVERY_DISTANCE_PER_KM_BS = Decimal("2.00")
+DELIVERY_NIGHT_SURCHARGE_BS = Decimal("4.00")
+
+# Comisiones de plataforma (separadas de paquetería y repartidor)
+COMMISSION_PICKUP_BS = Decimal("3.00")
+COMMISSION_DELIVERY_BS = Decimal("3.00")
+COMMISSION_RECEPTION_BS = Decimal("0.00")
+
+
+def _q(amount: Decimal) -> Decimal:
+    return amount.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def _norm_zone(zone: str) -> str:
+    raw = unicodedata.normalize("NFD", (zone or "").strip().lower())
+    clean = "".join(ch for ch in raw if unicodedata.category(ch) != "Mn")
+    return " ".join(clean.split())
+
+
+def is_consolidated_zone(zone: str) -> bool:
+    norm = _norm_zone(zone)
+    if not norm:
+        return True
+    return any(z in norm for z in _CONSOLIDATED_NORM)
+
+
+def is_night_bolivia(now_utc: datetime | None = None) -> bool:
+    """Recargo nocturno en La Paz después de las 20:00 (y antes de las 06:00)."""
+    local_hour = to_local(now_utc or utcnow()).hour
+    return local_hour >= 20 or local_hour < 6
+
+
+def quote_pickup(
+    *,
+    seller_type: str = "domicilio_particular",
+    zone: str = "Centro",
+    extra_km: float = 0.0,
+    weight_kg: float = 1.0,
+    oversized: bool = False,
+    num_items: int = 1,
+    restricted_window: bool = False,
+    center_fee_bs: Decimal = Decimal("0.00"),
+    optional_delivery_fee_bs: Decimal = Decimal("0.00"),
+) -> dict:
+    """Calcula el desglose completo de un recojo a domicilio del vendedor."""
+    stype = "local_comercial" if seller_type == "local_comercial" else "domicilio_particular"
+    base_bs = PICKUP_BASE_LOCAL_BS if stype == "local_comercial" else PICKUP_BASE_HOME_BS
+
+    consolidated = is_consolidated_zone(zone)
+    km = max(0.0, float(extra_km or 0.0))
+    distance_bs = Decimal("0.00") if consolidated else _q(Decimal(str(round(km, 2))) * PICKUP_DISTANCE_PER_KM_BS)
+
+    weight = max(0.0, float(weight_kg or 0.0))
+    weight_volume_bs = PICKUP_HEAVY_OR_BULKY_BS if (weight > 5.0 or bool(oversized)) else Decimal("0.00")
+
+    items = max(1, int(num_items or 1))
+    batch_bs = _q(Decimal(items - 1) * PICKUP_EXTRA_ITEM_BS)
+
+    window_bs = PICKUP_RESTRICTED_WINDOW_BS if restricted_window else Decimal("0.00")
+
+    courier_fee_bs = _q(base_bs + distance_bs + weight_volume_bs + batch_bs + window_bs)
+    center_bs = _q(Decimal(str(center_fee_bs or 0)))
+    opt_delivery_bs = _q(Decimal(str(optional_delivery_fee_bs or 0)))
+    commission_bs = COMMISSION_PICKUP_BS
+    total_bs = _q(courier_fee_bs + center_bs + opt_delivery_bs + commission_bs)
+
+    return {
+        "tipo_vendedor": stype,
+        "zona": zone or "Centro",
+        "en_radio_urbano_consolidado": consolidated,
+        "km_adicionales": 0.0 if consolidated else round(km, 2),
+        "peso_kg": round(weight, 2),
+        "voluminoso": bool(oversized),
+        "cantidad_articulos": items,
+        "ventana_horaria_restringida": bool(restricted_window),
+        "desglose_bs": {
+            "tarifa_base_recojo": float(base_bs),
+            "recargo_distancia": float(distance_bs),
+            "recargo_peso_volumen": float(weight_volume_bs),
+            "recargo_lote": float(batch_bs),
+            "recargo_ventana_horaria": float(window_bs),
+            "subtotal_recojo_repartidor": float(courier_fee_bs),
+            "tarifa_paqueteria": float(center_bs),
+            "entrega_opcional": float(opt_delivery_bs),
+            "comision_plataforma": float(commission_bs),
+            "total": float(total_bs),
+        },
+        "_decimals": {
+            "base_fee_bs": base_bs,
+            "distance_fee_bs": distance_bs,
+            "weight_volume_fee_bs": weight_volume_bs,
+            "batch_fee_bs": batch_bs,
+            "window_fee_bs": window_bs,
+            "courier_fee_bs": courier_fee_bs,
+            "center_fee_bs": center_bs,
+            "optional_delivery_fee_bs": opt_delivery_bs,
+            "platform_commission_bs": commission_bs,
+            "total_bs": total_bs,
+        },
+    }
+
+
+def quote_delivery(
+    *,
+    vehicle_type: str = "moto",
+    zone: str = "Centro",
+    extra_km: float = 0.0,
+    is_night: bool | None = None,
+    center_fee_bs: Decimal = Decimal("0.00"),
+    now_utc: datetime | None = None,
+) -> dict:
+    """Calcula el desglose completo de una entrega a domicilio (última milla)."""
+    vtype = "bici" if (vehicle_type or "").strip().lower() in ("bici", "bicicleta") else "moto"
+    base_bs = DELIVERY_BASE_BIKE_BS if vtype == "bici" else DELIVERY_BASE_MOTO_BS
+
+    consolidated = is_consolidated_zone(zone)
+    km = max(0.0, float(extra_km or 0.0))
+    distance_bs = _q(Decimal(str(round(km, 2))) * DELIVERY_DISTANCE_PER_KM_BS)
+
+    night_applied = is_night_bolivia(now_utc) if is_night is None else bool(is_night)
+    night_bs = DELIVERY_NIGHT_SURCHARGE_BS if night_applied else Decimal("0.00")
+
+    courier_fee_bs = _q(base_bs + distance_bs + night_bs)
+    center_bs = _q(Decimal(str(center_fee_bs or 0)))
+    commission_bs = COMMISSION_DELIVERY_BS
+    total_bs = _q(courier_fee_bs + center_bs + commission_bs)
+
+    return {
+        "vehiculo": vtype,
+        "zona": zone or "Centro",
+        "en_radio_urbano_consolidado": consolidated,
+        "km_adicionales": round(km, 2),
+        "horario_nocturno": night_applied,
+        "desglose_bs": {
+            "tarifa_base_entrega": float(base_bs),
+            "recargo_distancia": float(distance_bs),
+            "recargo_nocturno": float(night_bs),
+            "subtotal_entrega_repartidor": float(courier_fee_bs),
+            "tarifa_paqueteria": float(center_bs),
+            "comision_plataforma": float(commission_bs),
+            "total": float(total_bs),
+        },
+        "_decimals": {
+            "base_fee_bs": base_bs,
+            "distance_fee_bs": distance_bs,
+            "night_fee_bs": night_bs,
+            "courier_fee_bs": courier_fee_bs,
+            "center_fee_bs": center_bs,
+            "platform_commission_bs": commission_bs,
+            "total_bs": total_bs,
+        },
+    }

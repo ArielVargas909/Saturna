@@ -14,6 +14,7 @@ from app.core.plans import plan_of
 from app.core.text import title_name
 from app.core.timeutil import parse_pickup_datetime_utc, to_local, today_start_utc, utcnow
 from app.models import Package, Tenant
+from app.modules.ai_agent import logistics_tools
 from app.modules.analytics import service as analytics
 from app.modules.packages import service as pkgs
 from app.modules.qr import service as qr
@@ -397,14 +398,35 @@ ALLOWED = {
 
 
 def tool_schemas(role: str) -> list[dict]:
-    return [{"name": n, "description": SCHEMAS[n][0], "input_schema": SCHEMAS[n][1]} for n in ALLOWED[role]]
+    base = [{"name": n, "description": SCHEMAS[n][0], "input_schema": SCHEMAS[n][1]} for n in ALLOWED.get(role, [])]
+    extra_names = logistics_tools.allowed_logistics_tools(role)
+    extra = [
+        {
+            "name": n,
+            "description": logistics_tools.LOGISTICS_SCHEMAS[n][0],
+            "input_schema": logistics_tools.LOGISTICS_SCHEMAS[n][1],
+        }
+        for n in extra_names
+    ]
+    return base + extra
 
 
 def execute(ctx: Ctx, name: str, args: dict) -> dict:
     """Ejecuta una herramienta. Solo las permitidas al rol; los argumentos se filtran."""
-    if name not in ALLOWED[ctx.role]:
-        return {"error": "Herramienta no disponible."}
-    fn = REGISTRY[name]
-    allowed = {"codigo", "periodo", "horario", "fecha_hora_iso"} & set(fn.__code__.co_varnames[: fn.__code__.co_argcount])
-    clean = {k: str(v)[:120] for k, v in (args or {}).items() if k in allowed}  # tenant_id jamás pasa
-    return fn(ctx, **clean)
+    if name in ALLOWED.get(ctx.role, []):
+        fn = REGISTRY[name]
+        allowed = {"codigo", "periodo", "horario", "fecha_hora_iso"} & set(
+            fn.__code__.co_varnames[: fn.__code__.co_argcount]
+        )
+        clean = {k: str(v)[:120] for k, v in (args or {}).items() if k in allowed}  # tenant_id jamás pasa
+        return fn(ctx, **clean)
+    if name in logistics_tools.allowed_logistics_tools(ctx.role):
+        fn = logistics_tools.LOGISTICS_REGISTRY[name]
+        param_names = set(fn.__code__.co_varnames[1 : fn.__code__.co_argcount]) - {"tenant_id", "phone", "role"}
+        clean = {}
+        for k, v in (args or {}).items():
+            if k not in param_names:
+                continue
+            clean[k] = v[:240] if isinstance(v, str) else v
+        return fn(ctx, **clean)
+    return {"error": "Herramienta no disponible."}

@@ -112,7 +112,12 @@ def process_incoming(payload: dict) -> None:
                 msg_type = msg.get("type")
                 if msg_type == "text":
                     text = msg.get("text", {}).get("body", "")
-                else:  # audios, imágenes y eventos de estado quedan fuera del MVP
+                elif msg_type == "image" and s.feature_couriers:
+                    img = msg.get("image") or {}
+                    media_id = str(img.get("id") or "").strip()
+                    caption = str(img.get("caption") or "").strip()
+                    text = f"[FOTO_WHATSAPP media_id={media_id}] {caption}".strip() if media_id else ""
+                else:  # audios y eventos de estado quedan fuera del MVP
                     log.info("Mensaje WhatsApp ignorado por tipo=%s", msg_type)
                     continue
                 if not text:
@@ -205,7 +210,8 @@ def reserve_text_messages(payload: dict) -> dict:
                     continue
                 filtered_messages = []
                 for msg in value.get("messages", []):
-                    if msg.get("type") != "text":
+                    allowed_types = ("text", "image") if get_settings().feature_couriers else ("text",)
+                    if msg.get("type") not in allowed_types:
                         continue
                     message_id = msg.get("id")
                     if not message_id:

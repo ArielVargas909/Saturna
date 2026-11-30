@@ -4,6 +4,7 @@ from sqlalchemy import create_engine
 from app import models  # noqa: F401  (registra las tablas)
 from app.core.config import get_settings
 from app.db.base import Base
+from app.modules.logistics import models as logistics_models  # noqa: F401  (registra tablas aditivas)
 
 target_metadata = Base.metadata
 url = get_settings().database_url

@@ -7,7 +7,8 @@ from app.core.config import get_settings
 from app.core.phone import normalize_phone
 from app.core.text import title_name
 from app.models import AIConversation, Package, Tenant, User
-from app.modules.ai_agent import llm, offline, tools
+from app.modules.ai_agent import llm, logistics_tools, offline, tools
+from app.modules.logistics.models import Courier, Seller
 from app.modules.tenants import service as tenants
 
 log = logging.getLogger("saturna.agent")
@@ -28,6 +29,18 @@ def resolve_context(
         ctx = tools.Ctx(db=db, phone=phone, role=user.role, tenant_id=user.tenant_id, user_id=user.id)
         return ctx, db.get(Tenant, user.tenant_id)
 
+    s = get_settings()
+    if s.feature_couriers:
+        courier = db.scalar(select(Courier).where(Courier.phone == phone))
+        if courier is not None:
+            default_t = (
+                db.get(Tenant, tenant_scope)
+                if tenant_scope
+                else db.scalar(select(Tenant).where(Tenant.status == "active").order_by(Tenant.id))
+            )
+            ctx = tools.Ctx(db=db, phone=phone, role="courier", tenant_scope=default_t.id if default_t else None)
+            return ctx, default_t
+
     tid: int | None = None
     match = offline.CODE.search(text or "")
     if match:
@@ -42,6 +55,21 @@ def resolve_context(
         if tenant_scope:
             stmt = stmt.where(Package.tenant_id == tenant_scope)
         tid = db.scalar(stmt)
+
+    if tid is None and logistics_tools.any_logistics_enabled():
+        seller = db.scalar(select(Seller).where(Seller.phone == phone))
+        if seller is not None or logistics_tools.LOGISTICS_INTENT_RE.search(text or ""):
+            default_t = (
+                db.get(Tenant, tenant_scope)
+                if tenant_scope
+                else (
+                    db.get(Tenant, seller.tenant_id)
+                    if (seller and seller.tenant_id)
+                    else db.scalar(select(Tenant).where(Tenant.status == "active").order_by(Tenant.id))
+                )
+            )
+            ctx = tools.Ctx(db=db, phone=phone, role="seller", tenant_scope=default_t.id if default_t else None)
+            return ctx, default_t
 
     effective_scope = tenant_scope or tid
     ctx = tools.Ctx(db=db, phone=phone, role="buyer", tenant_scope=effective_scope)
