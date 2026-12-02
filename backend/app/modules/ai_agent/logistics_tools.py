@@ -9,10 +9,12 @@ from decimal import Decimal
 
 from fastapi import HTTPException
 from sqlalchemy import select
+from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
+from app.core.timeutil import to_local
+from app.modules.logistics import intake_qr, pricing, qr_delivery
 from app.modules.logistics import partners as partners_svc
-from app.modules.logistics import pricing, qr_delivery
 from app.modules.logistics import service as log_svc
 from app.modules.logistics.models import Courier, Delivery, DeliveryRequest, Pickup, PickupRequest
 
@@ -388,6 +390,55 @@ def ver_mi_pedido_asignado(ctx) -> dict:
     return log_svc.get_courier_orders(ctx.db, ctx.phone)
 
 
+def solicitar_qr_ingreso(ctx, pedido_id: int = 0) -> dict:
+    """Envía por WhatsApp la imagen del QR de ingreso a paquetería para el recojo activo del repartidor."""
+    s = get_settings()
+    if not (s.feature_couriers and s.feature_intake_qr) or ctx.role != "courier":
+        return {"error": "Solo el repartidor asignado puede pedir el QR de ingreso a paquetería."}
+    courier = ctx.db.scalar(select(Courier).where(Courier.phone == ctx.phone))
+    if courier is None:
+        return {"error": "No estás registrado como repartidor."}
+    pid = _to_int(pedido_id, 0)
+    pickup = None
+    if pid > 0:
+        pickup = ctx.db.scalar(
+            select(Pickup)
+            .options(selectinload(Pickup.request))
+            .where(Pickup.id == pid, Pickup.courier_id == courier.id)
+        )
+    if pickup is None:
+        pickup = ctx.db.scalar(
+            select(Pickup)
+            .options(selectinload(Pickup.request))
+            .where(
+                Pickup.courier_id == courier.id,
+                Pickup.status.in_(log_svc.ACTIVE_PICKUP_STATES),
+                Pickup.intake_qr_validated_at.is_(None),
+            )
+            .order_by(Pickup.id.desc())
+        )
+    if pickup is None:
+        return {"error": "No tienes ningún recojo pendiente de ingresar a paquetería en este momento."}
+
+    token, expires = intake_qr.issue_intake_qr(ctx.db, pickup.id, revoke_previous=False)
+    req = pickup.request
+    url = f"{s.public_base_url.rstrip('/')}/logistics/intake-qr/image/{token}.png"
+    caption = (
+        f"QR de ingreso a paquetería {req.code} → {req.destination_center_name}. "
+        f"Muéstralo al encargado para que lo escanee (uso único). Código: {token}"
+    )
+    ctx.outbox.append({"type": "image", "url": url, "token": token, "caption": caption})
+    return {
+        "ok": True,
+        "pickup_id": pickup.id,
+        "codigo": req.code,
+        "destino_paqueteria": req.destination_center_name,
+        "vence": to_local(expires).strftime("%d/%m/%Y %H:%M"),
+        "codigo_qr": token,
+        "nota": "Ya te envié la imagen del QR de ingreso por WhatsApp; muéstraselo al encargado al dejar el paquete.",
+    }
+
+
 def validar_qr(ctx, token: str = "", delivery_id: int = 0) -> dict:
     if not get_settings().feature_last_mile_delivery or ctx.role != "courier":
         return {"error": "Solo el repartidor asignado puede validar el QR de entrega a domicilio."}
@@ -562,6 +613,7 @@ LOGISTICS_REGISTRY = {
         registrar_repartidor,
         adjuntar_documento_repartidor,
         ver_mi_pedido_asignado,
+        solicitar_qr_ingreso,
     )
 }
 
@@ -775,6 +827,10 @@ LOGISTICS_SCHEMAS = {
         "Muestra los pedidos asignados al repartidor (oculta datos de contacto tras entrega).",
         {"type": "object", "properties": {}},
     ),
+    "solicitar_qr_ingreso": (
+        "Envía por WhatsApp la imagen PNG del QR de ingreso a paquetería para que el encargado lo escanee al recibir el paquete.",
+        {"type": "object", "properties": {"pedido_id": {"type": "integer"}}},
+    ),
 }
 
 
@@ -784,6 +840,8 @@ def allowed_logistics_tools(role: str) -> list[str]:
     if role == "courier":
         if s.feature_couriers:
             out.extend(["ver_mi_pedido_asignado", "registrar_evidencia", "adjuntar_documento_repartidor", "consultar_estado"])
+        if s.feature_couriers and s.feature_intake_qr:
+            out.append("solicitar_qr_ingreso")
         if s.feature_last_mile_delivery:
             out.extend(["validar_qr", "validar_pin"])
         return out
@@ -831,6 +889,8 @@ def logistics_prompt_addon(role: str) -> str:
         "- Si preguntan '¿cuánto es de paquetería?', responde: 'El total incluye todo el servicio puerta a puerta; "
         "el detalle interno lo maneja la paquetería directamente contigo si lo necesitas'.\n"
         "- Si el usuario cambia de opinión a mitad del chat, recalcula llamando de nuevo a la tool.\n"
+        "- Si el repartidor pide su QR de ingreso o avisa que llegó a la paquetería para dejar un paquete, "
+        "llama a solicitar_qr_ingreso para enviarle la imagen del QR por WhatsApp.\n"
         "- Si el backend devuelve error, explícalo con naturalidad sin códigos técnicos.\n"
         "- Nunca menciones tipo de cambio USD ni márgenes internos.\n"
         f"- Rol detectado del interlocutor: {role}."
@@ -875,6 +935,18 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
             if "error" in r:
                 return r["error"], used
             return f"Foto de evidencia registrada para {r['codigo']}. Estado actualizado: {r['estado']}.", used
+
+        if re.search(
+            r"qr.*ingreso|dame.*qr|mi qr|llegu[eé].*paqueter|dejar.*paquete|entregar.*paqueter|en la paqueter",
+            t,
+        ):
+            r = call("solicitar_qr_ingreso")
+            if "error" in r:
+                return r["error"], used
+            return (
+                f"¡Listo! Ya te envié la imagen de tu QR de ingreso para {r['codigo']} "
+                f"(destino: {r['destino_paqueteria']}). Muéstraselo al encargado para que lo escanee."
+            ), used
 
         if re.search(r"\bpin\b", t) and (m_pin := PIN_RE.search(text)):
             r = call("validar_pin", pin=m_pin.group(1))

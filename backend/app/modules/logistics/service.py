@@ -388,8 +388,11 @@ def assign_pickup_courier(
         courier.phone,
         f"Nuevo pedido de RECOJO #{pickup.id} ({req.code}): recoge en {req.pickup_address} ({req.pickup_zone}), "
         f"vendedor {req.seller_name} ({req.seller_phone}), {req.num_items} artículo(s). "
-        f"Llevar a: {req.destination_center_name}. Envía foto del paquete en puerta al recoger.",
+        f"Llevar a: {req.destination_center_name}. Envía foto del paquete en puerta al recoger y muestra el QR "
+        "de ingreso al encargado al dejarlo.",
     )
+    if get_settings().feature_intake_qr:
+        intake_qr.send_intake_qr_to_courier(db, pickup, courier)
     return pickup
 
 

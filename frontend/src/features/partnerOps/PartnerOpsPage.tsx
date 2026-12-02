@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Scanner } from "@yudiel/react-qr-scanner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ErrorNote, Loading } from "../../components/ui";
 import { partnerOpsApi, type IntakeScanResult } from "./api";
@@ -6,6 +7,7 @@ import { partnerOpsApi, type IntakeScanResult } from "./api";
 export default function PartnerOpsPage() {
   const qc = useQueryClient();
   const [token, setToken] = useState("");
+  const [cameraOpen, setCameraOpen] = useState(false);
   const [scanResult, setScanResult] = useState<IntakeScanResult | null>(null);
 
   const q = useQuery({
@@ -15,10 +17,11 @@ export default function PartnerOpsPage() {
   });
 
   const scanMut = useMutation({
-    mutationFn: () => partnerOpsApi.scanIntakeQR(token.trim()),
+    mutationFn: (raw: string) => partnerOpsApi.scanIntakeQR(raw.trim()),
     onSuccess: (res) => {
       setScanResult(res);
       setToken("");
+      setCameraOpen(false);
       qc.invalidateQueries({ queryKey: ["partner-ops-overview"] });
     },
   });
@@ -38,18 +41,41 @@ export default function PartnerOpsPage() {
       </div>
 
       <section className="rounded-2xl border border-cyan-200 bg-white p-5 shadow-sm">
-        <h2 className="text-base font-bold text-slate-900">1. Escanear QR de ingreso a paquetería</h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-bold text-slate-900">1. Escanear QR de ingreso a paquetería</h2>
+          <button
+            type="button"
+            onClick={() => setCameraOpen((v) => !v)}
+            className="rounded-xl bg-cyan-500 px-3.5 py-1.5 text-xs font-bold text-brand-900 hover:bg-cyan-400"
+          >
+            {cameraOpen ? "Cerrar cámara" : "📷 Abrir cámara QR"}
+          </button>
+        </div>
+        {cameraOpen && (
+          <div className="mt-3 max-w-sm overflow-hidden rounded-xl border border-slate-200 bg-black">
+            <Scanner
+              onScan={(codes) => {
+                const val = codes[0]?.rawValue?.trim();
+                if (val && !scanMut.isPending) scanMut.mutate(val);
+              }}
+              formats={["qr_code"]}
+              onError={() => undefined}
+              components={{ finder: true }}
+              styles={{ container: { width: "100%" } }}
+            />
+          </div>
+        )}
         <form
           className="mt-3 flex flex-wrap gap-2"
           onSubmit={(e) => {
             e.preventDefault();
-            if (token.trim()) scanMut.mutate();
+            if (token.trim()) scanMut.mutate(token.trim());
           }}
         >
           <input
             value={token}
             onChange={(e) => setToken(e.target.value)}
-            placeholder="Pega o escanea token ING-..."
+            placeholder="O pega el código ING-..."
             className="min-w-[16rem] flex-1 rounded-xl border border-slate-200 px-3.5 py-2 font-mono text-sm"
           />
           <button

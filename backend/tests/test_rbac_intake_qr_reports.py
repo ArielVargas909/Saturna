@@ -246,3 +246,69 @@ def test_superadmin_economic_reports_and_csv_pdf_export(client):
     assert pdf_res.status_code == 200
     assert pdf_res.headers["content-type"] == "application/pdf"
     assert pdf_res.content.startswith(b"%PDF-1.4")
+
+
+def test_courier_receives_intake_qr_automatically_on_whatsapp_and_portal(client, monkeypatch):
+    from app.modules.notifications import whatsapp
+
+    _register_partner_owner(client, email="aliada3@saturna.com", name="Paquetería Miraflores")
+    super_headers = _login_superadmin_with_2fa(client)
+    s = get_settings()
+    monkeypatch.setattr(s, "llm_api_key", "")
+    monkeypatch.setattr(s, "gemini_api_key", "")
+    monkeypatch.setattr(s, "whatsapp_token", "")
+    monkeypatch.setattr(s, "whatsapp_phone_id", "")
+
+    rc = client.post(
+        "/logistics/couriers/register",
+        json={
+            "phone": "59177770009",
+            "name": "Jorge Luna",
+            "vehicle_type": "moto",
+            "zones": ["Miraflores"],
+            "accepted_liability": True,
+        },
+    )
+    cid = rc.json()["id"]
+    client.patch(f"/superadmin/couriers/{cid}", headers=super_headers, json={"status": "activo"})
+
+    rp = client.post(
+        "/logistics/pickups",
+        json={
+            "seller_phone": "59174446666",
+            "seller_name": "Tienda Norte",
+            "seller_type": "domicilio_particular",
+            "pickup_address": "Av. Busch 110",
+            "zone": "Miraflores",
+            "destination_center_name": "Paquetería Miraflores",
+            "buyer_name": "Sofía Vela",
+            "buyer_phone": "71119999",
+            "declared_content": "Zapatillas",
+        },
+    )
+    pickup_id = rp.json()["pickup_id"]
+
+    whatsapp.SENT_LOG.clear()
+    client.post(f"/superadmin/pickups/{pickup_id}/assign", headers=super_headers, json={"courier_id": cid})
+    # Al asignar al repartidor, se envía automáticamente la imagen del QR de ingreso por WhatsApp
+    img_msgs = [m for m in whatsapp.SENT_LOG if m.get("type") == "image" and m.get("to") == "59177770009"]
+    assert len(img_msgs) == 1
+    assert "ING-" in img_msgs[0]["caption"]
+
+    # El repartidor también puede pedirlo en cualquier momento por el Chat IA de WhatsApp
+    with SessionLocal() as db:
+        reply = agent_svc.handle_message(db, "59177770009", "Ya llegué a la paquetería, dame mi QR de ingreso")
+        assert reply["role"] == "courier"
+        assert "solicitar_qr_ingreso" in reply["tools"]
+        assert any(item["type"] == "image" and str(item.get("token", "")).startswith("ING-") for item in reply["outbox"])
+
+    # Y también puede abrirlo en pantalla desde el portal /courier
+    otp_code = client.post("/courier-portal/auth/request-code", json={"phone": "59177770009"}).json()["demo_code"]
+    tok = client.post("/courier-portal/auth/verify-code", json={"phone": "59177770009", "code": otp_code}).json()["access_token"]
+    qr_portal = client.post(
+        f"/courier-portal/pickups/{pickup_id}/intake-qr",
+        headers={"Authorization": f"Bearer {tok}"},
+    )
+    assert qr_portal.status_code == 200
+    assert qr_portal.json()["token"].startswith("ING-")
+    assert qr_portal.json()["qr_data_uri"].startswith("data:image/png;base64,")

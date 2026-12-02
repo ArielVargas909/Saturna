@@ -2,7 +2,7 @@
 
 Ningún endpoint existente de Saturna es modificado ni reemplazado.
 """
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Response
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
@@ -21,6 +21,7 @@ from app.modules.logistics.models import (
     Seller,
     TransferEvidence,
 )
+from app.modules.logistics.rbac_models import IntakeQRToken
 from app.modules.logistics.schemas import (
     AssignCourierIn,
     CourierRegisterIn,
@@ -41,6 +42,7 @@ from app.modules.logistics.schemas import (
     ValidateDeliveryQRIn,
 )
 from app.modules.logistics.superadmin_auth import CurrentSuperAdmin
+from app.modules.qr import service as qr_service
 
 router = APIRouter(tags=["logistics"])
 
@@ -254,6 +256,15 @@ def submit_evidence(data: EvidenceIn, db: DB):
 def submit_rating(data: RatingIn, db: DB):
     _require_flag("feature_couriers", "repartidores")
     return service.rate_courier(db, **data.model_dump())
+
+
+@router.get("/logistics/intake-qr/image/{token}.png")
+def intake_qr_image(token: str, db: DB):
+    _require_flag("feature_intake_qr", "QR de ingreso")
+    row = db.scalar(select(IntakeQRToken).where(IntakeQRToken.token_hash == qr_service.hash_token(token)))
+    if row is None or row.used_at is not None or row.expires_at <= utcnow():
+        raise HTTPException(404, "QR de ingreso inválido o expirado")
+    return Response(content=qr_service.qr_png_bytes(token), media_type="image/png")
 
 
 @router.get("/logistics/orders/status")

@@ -17,8 +17,8 @@ from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
 from app.core.deps import DB
 from app.core.phone import normalize_phone
-from app.core.timeutil import utcnow
-from app.modules.logistics import qr_delivery, service
+from app.core.timeutil import to_local, utcnow
+from app.modules.logistics import intake_qr, qr_delivery, service
 from app.modules.logistics.models import Courier, Delivery, Pickup
 from app.modules.logistics.rbac_models import CourierAccessCode
 from app.modules.logistics.superadmin_auth import CurrentCourier, create_courier_token
@@ -194,6 +194,34 @@ def courier_submit_evidence(data: CourierEvidenceIn, db: DB, courier: CurrentCou
         media_ref=data.media_ref,
         caption=data.caption,
     )
+
+
+@router.post("/pickups/{pickup_id}/intake-qr")
+def courier_get_intake_qr(pickup_id: int, db: DB, courier: CurrentCourier):
+    """Genera/muestra el QR de ingreso a paquetería en pantalla para que el encargado lo escanee."""
+    _require_courier_portal_flag()
+    if not get_settings().feature_intake_qr:
+        raise HTTPException(404, "QR de ingreso desactivado por configuración")
+    pickup = db.scalar(select(Pickup).options(selectinload(Pickup.request)).where(Pickup.id == pickup_id))
+    if pickup is None or pickup.courier_id != courier.id:
+        raise HTTPException(404, "Recojo no encontrado o no asignado a tu cuenta")
+    if pickup.intake_qr_validated_at is not None or pickup.status in (
+        "entregado_en_paqueteria",
+        "notificado_al_comprador",
+        "entregado_al_comprador",
+        "cancelado",
+    ):
+        raise HTTPException(409, "Este recojo ya fue ingresado en la paquetería")
+    token, expires = intake_qr.issue_intake_qr(db, pickup.id, revoke_previous=False)
+    return {
+        "ok": True,
+        "pickup_id": pickup.id,
+        "codigo": pickup.request.code,
+        "destino_paqueteria": pickup.request.destination_center_name,
+        "token": token,
+        "qr_data_uri": qr_service.qr_data_uri(token),
+        "vence": to_local(expires).strftime("%d/%m/%Y %H:%M"),
+    }
 
 
 @router.post("/deliveries/validate-qr")

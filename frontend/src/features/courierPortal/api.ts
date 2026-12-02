@@ -77,6 +77,16 @@ export const courierPortalApi = {
       body: JSON.stringify({ phone, code }),
     }),
   dashboard: () => courierFetch<CourierDashboard>("/courier-portal/dashboard"),
+  getIntakeQR: (pickupId: number) =>
+    courierFetch<{
+      ok: boolean;
+      pickup_id: number;
+      codigo: string;
+      destino_paqueteria: string;
+      token: string;
+      qr_data_uri: string;
+      vence: string;
+    }>(`/courier-portal/pickups/${pickupId}/intake-qr`, { method: "POST" }),
   validateQR: (deliveryId: number, token: string) =>
     courierFetch<{ ok: boolean; mensaje: string }>("/courier-portal/deliveries/validate-qr", {
       method: "POST",

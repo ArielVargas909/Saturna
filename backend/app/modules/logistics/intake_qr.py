@@ -61,18 +61,19 @@ def log_qr_event(
         db.commit()
 
 
-def issue_intake_qr(db: Session, pickup_id: int) -> tuple[str, object]:
-    """Emite un QR de ingreso de uso único al confirmar un recojo."""
+def issue_intake_qr(db: Session, pickup_id: int, *, revoke_previous: bool = True) -> tuple[str, object]:
+    """Emite un QR de ingreso de uso único al confirmar un recojo o al enviarlo al repartidor."""
     now = utcnow()
-    db.execute(
-        update(IntakeQRToken)
-        .where(
-            IntakeQRToken.pickup_id == pickup_id,
-            IntakeQRToken.used_at.is_(None),
-            IntakeQRToken.expires_at > now,
+    if revoke_previous:
+        db.execute(
+            update(IntakeQRToken)
+            .where(
+                IntakeQRToken.pickup_id == pickup_id,
+                IntakeQRToken.used_at.is_(None),
+                IntakeQRToken.expires_at > now,
+            )
+            .values(expires_at=now)
         )
-        .values(expires_at=now)
-    )
     token = "ING-" + secrets.token_urlsafe(24)
     expires = now + timedelta(hours=INTAKE_QR_TTL_HOURS)
     db.add(
@@ -84,6 +85,27 @@ def issue_intake_qr(db: Session, pickup_id: int) -> tuple[str, object]:
     )
     db.commit()
     return token, expires
+
+
+def send_intake_qr_to_courier(db: Session, pickup: Pickup, courier) -> tuple[str, object, whatsapp.SendResult]:
+    """Emite y envía la imagen PNG (RGB 8-bit) del QR de ingreso directo al WhatsApp del repartidor."""
+    s = get_settings()
+    token, expires = issue_intake_qr(db, pickup.id, revoke_previous=False)
+    req = pickup.request
+    caption = (
+        f"QR de ingreso a paquetería para {req.code} → {req.destination_center_name}. "
+        f"Muéstralo al encargado al dejar el paquete (uso único). Código: {token}"
+    )
+    img_url = f"{s.public_base_url.rstrip('/')}/logistics/intake-qr/image/{token}.png"
+    res = None
+    if not whatsapp.is_mock():
+        png = qr_service.qr_png_bytes(token)
+        media = whatsapp.upload_media(png)
+        if media.ok:
+            res = whatsapp.send_image_media(courier.phone, media.message_id, caption)
+    if res is None:
+        res = whatsapp.send_image(courier.phone, img_url, caption)
+    return token, expires, res
 
 
 def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> dict:
@@ -144,7 +166,7 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
         )
         raise HTTPException(410, "Este QR de ingreso expiró")
 
-    # Invalidación atómica para impedir doble ingreso
+    # Invalidación atómica para impedir doble ingreso (y revoca otros tokens del mismo recojo)
     claimed = db.execute(
         update(IntakeQRToken)
         .where(IntakeQRToken.id == row.id, IntakeQRToken.used_at.is_(None), IntakeQRToken.expires_at > now)
@@ -154,6 +176,15 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
     if claimed is None:
         db.rollback()
         raise HTTPException(409, "Este QR de ingreso ya fue escaneado")
+    db.execute(
+        update(IntakeQRToken)
+        .where(
+            IntakeQRToken.pickup_id == row.pickup_id,
+            IntakeQRToken.id != row.id,
+            IntakeQRToken.used_at.is_(None),
+        )
+        .values(used_at=now, used_by_user_id=user.id)
+    )
 
     pickup = db.scalar(
         select(Pickup)

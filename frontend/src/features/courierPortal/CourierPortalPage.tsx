@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Scanner } from "@yudiel/react-qr-scanner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ErrorNote, Field, Loading } from "../../components/ui";
 import { courierPortalApi, courierToken } from "./api";
@@ -11,6 +12,14 @@ export default function CourierPortalPage() {
   const [step, setStep] = useState<"phone" | "code">("phone");
   const [hint, setHint] = useState("");
   const [qrInputs, setQrInputs] = useState<Record<number, string>>({});
+  const [scanDeliveryId, setScanDeliveryId] = useState<number | null>(null);
+  const [intakeQrModal, setIntakeQrModal] = useState<{
+    codigo: string;
+    destino_paqueteria: string;
+    token: string;
+    qr_data_uri: string;
+    vence: string;
+  } | null>(null);
 
   const reqMut = useMutation({
     mutationFn: () => courierPortalApi.requestCode(phone),
@@ -38,7 +47,15 @@ export default function CourierPortalPage() {
   const qrMut = useMutation({
     mutationFn: ({ id, val }: { id: number; val: string }) =>
       /^\d{6}$/.test(val.trim()) ? courierPortalApi.validatePIN(id, val.trim()) : courierPortalApi.validateQR(id, val.trim()),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["courier-dashboard"] }),
+    onSuccess: () => {
+      setScanDeliveryId(null);
+      qc.invalidateQueries({ queryKey: ["courier-dashboard"] });
+    },
+  });
+
+  const intakeQrMut = useMutation({
+    mutationFn: (pickupId: number) => courierPortalApi.getIntakeQR(pickupId),
+    onSuccess: (res) => setIntakeQrModal(res),
   });
 
   if (!authed) {
@@ -132,7 +149,28 @@ export default function CourierPortalPage() {
           </p>
         </div>
 
-        <ErrorNote error={qrMut.error} />
+        <ErrorNote error={qrMut.error || intakeQrMut.error} />
+
+        {intakeQrModal && (
+          <div className="rounded-2xl border-2 border-cyan-500 bg-white p-4 text-center shadow-md">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+              <span>QR de ingreso · {intakeQrModal.codigo}</span>
+              <button onClick={() => setIntakeQrModal(null)} className="text-slate-500 underline">
+                Cerrar
+              </button>
+            </div>
+            <p className="mt-1 text-xs text-slate-500">
+              Muéstrale este QR al encargado de <strong>{intakeQrModal.destino_paqueteria}</strong>
+            </p>
+            <img
+              src={intakeQrModal.qr_data_uri}
+              alt={`QR ingreso ${intakeQrModal.codigo}`}
+              className="mx-auto my-3 h-52 w-52 rounded-lg border"
+            />
+            <p className="break-all font-mono text-[11px] text-slate-600">{intakeQrModal.token}</p>
+            <p className="mt-1 text-[11px] text-slate-400">Uso único · Vence {intakeQrModal.vence}</p>
+          </div>
+        )}
 
         <section className="space-y-2.5">
           <h2 className="text-sm font-bold text-slate-900">Mis entregas asignadas ({data.entregas.length})</h2>
@@ -151,19 +189,42 @@ export default function CourierPortalPage() {
                 Contacto: {d.contacto_nombre} · {d.contacto_telefono}
               </p>
               {d.estado !== "entregado" && (
-                <div className="mt-3 flex gap-2">
-                  <input
-                    value={qrInputs[d.id] ?? ""}
-                    onChange={(e) => setQrInputs((s) => ({ ...s, [d.id]: e.target.value }))}
-                    placeholder="Token QR o PIN 6 dígitos"
-                    className="flex-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs"
-                  />
-                  <button
-                    onClick={() => qrMut.mutate({ id: d.id, val: qrInputs[d.id] ?? "" })}
-                    className="rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white"
-                  >
-                    Validar
-                  </button>
+                <div className="mt-3 space-y-2">
+                  {scanDeliveryId === d.id && (
+                    <div className="overflow-hidden rounded-xl border bg-black">
+                      <Scanner
+                        onScan={(codes) => {
+                          const val = codes[0]?.rawValue?.trim();
+                          if (val && !qrMut.isPending) qrMut.mutate({ id: d.id, val });
+                        }}
+                        formats={["qr_code"]}
+                        onError={() => undefined}
+                        components={{ finder: true }}
+                        styles={{ container: { width: "100%" } }}
+                      />
+                    </div>
+                  )}
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setScanDeliveryId((cur) => (cur === d.id ? null : d.id))}
+                      className="rounded-lg bg-cyan-500 px-2.5 py-1.5 font-bold text-brand-900"
+                    >
+                      {scanDeliveryId === d.id ? "Cerrar" : "📷 QR"}
+                    </button>
+                    <input
+                      value={qrInputs[d.id] ?? ""}
+                      onChange={(e) => setQrInputs((s) => ({ ...s, [d.id]: e.target.value }))}
+                      placeholder="Código QR o PIN 6 dígitos"
+                      className="flex-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs"
+                    />
+                    <button
+                      onClick={() => qrMut.mutate({ id: d.id, val: qrInputs[d.id] ?? "" })}
+                      className="rounded-lg bg-emerald-600 px-3 py-1.5 font-bold text-white"
+                    >
+                      Validar
+                    </button>
+                  </div>
                 </div>
               )}
             </div>
@@ -186,6 +247,16 @@ export default function CourierPortalPage() {
               <p className="text-slate-600">
                 Vendedor: {p.contacto_nombre} · {p.contacto_telefono}
               </p>
+              {["repartidor_asignado", "recogido", "en_transito_a_paqueteria"].includes(p.estado) && (
+                <button
+                  type="button"
+                  onClick={() => intakeQrMut.mutate(p.id)}
+                  disabled={intakeQrMut.isPending}
+                  className="mt-3 w-full rounded-lg bg-brand-900 py-2 font-bold text-white hover:bg-brand-700"
+                >
+                  Mostrar QR de ingreso a paquetería
+                </button>
+              )}
             </div>
           ))}
         </section>
