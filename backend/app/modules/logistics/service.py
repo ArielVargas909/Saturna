@@ -22,6 +22,7 @@ from app.modules.logistics.models import (
     DeliveryRequest,
     PartnerPackageCenter,
     Pickup,
+    PickupItem,
     PickupRequest,
     PlatformCommission,
     Seller,
@@ -232,6 +233,7 @@ def create_pickup_order(
     declared_content: str = "",
     cod_on_delivery: bool = False,
     cod_amount_bs: Decimal = Decimal("0.00"),
+    items: list[dict] | None = None,
     center_fee_bs: Decimal = Decimal("0.00"),
     optional_delivery_fee_bs: Decimal = Decimal("0.00"),
     tenant_id: int | None = None,
@@ -267,40 +269,109 @@ def create_pickup_order(
             if price_row is not None:
                 effective_center_fee = price_row.min_price_bs
 
+    # Normaliza la lista de paquetes/destinatarios (soporta 1 o N compradores distintos en un mismo recojo)
+    normalized_items: list[dict] = []
+    for raw_it in items or []:
+        if not isinstance(raw_it, dict):
+            continue
+        it_name = str(raw_it.get("buyer_name") or raw_it.get("comprador_nombre") or raw_it.get("nombre") or "").strip()
+        it_phone_raw = str(
+            raw_it.get("buyer_phone") or raw_it.get("comprador_telefono") or raw_it.get("telefono") or ""
+        ).strip()
+        it_zone = str(raw_it.get("buyer_zone") or raw_it.get("comprador_zona") or raw_it.get("zona") or "").strip()
+        it_addr = str(
+            raw_it.get("buyer_address") or raw_it.get("comprador_direccion") or raw_it.get("direccion") or ""
+        ).strip()
+        it_content = str(
+            raw_it.get("declared_content") or raw_it.get("contenido") or raw_it.get("descripcion") or ""
+        ).strip()
+        if not (it_name or it_phone_raw or it_content):
+            continue
+        it_phone = _clean_phone(it_phone_raw) if it_phone_raw else ""
+        it_weight = float(raw_it.get("weight_kg") or raw_it.get("peso_kg") or max(0.5, weight_kg / max(1, len(items or [1]))))
+        it_cod = bool(raw_it.get("cod_on_delivery") or raw_it.get("cobro_destino") or False)
+        it_cod_amt = Decimal(str(raw_it.get("cod_amount_bs") or raw_it.get("monto_cobro_destino_bs") or 0))
+        normalized_items.append(
+            {
+                "buyer_name": it_name or "Comprador",
+                "buyer_phone": it_phone,
+                "buyer_zone": it_zone,
+                "buyer_address": it_addr,
+                "declared_content": it_content or declared_content or package_description or "Paquete",
+                "weight_kg": it_weight,
+                "cod_on_delivery": it_cod,
+                "cod_amount_bs": it_cod_amt,
+            }
+        )
+
+    if not normalized_items and (buyer_name.strip() or buyer_phone.strip()):
+        normalized_items.append(
+            {
+                "buyer_name": buyer_name.strip() or "Comprador",
+                "buyer_phone": _clean_phone(buyer_phone) if buyer_phone.strip() else "",
+                "buyer_zone": buyer_zone.strip(),
+                "buyer_address": buyer_address.strip(),
+                "declared_content": (declared_content or package_description or "Paquete").strip(),
+                "weight_kg": float(weight_kg or 1.0),
+                "cod_on_delivery": bool(cod_on_delivery),
+                "cod_amount_bs": Decimal(str(cod_amount_bs or 0)),
+            }
+        )
+
+    effective_num_items = max(int(num_items or 1), len(normalized_items) or 1)
+
     quote = pricing.quote_pickup(
         seller_type=seller_type,
         zone=pickup_zone,
         extra_km=extra_km,
         weight_kg=weight_kg,
         oversized=oversized,
-        num_items=num_items,
+        num_items=effective_num_items,
         restricted_window=restricted_window,
         center_fee_bs=effective_center_fee,
         optional_delivery_fee_bs=optional_delivery_fee_bs,
     )
     dec = quote["_decimals"]
-    buyer_id: int | None = None
-    norm_buyer_phone = ""
-    if buyer_phone.strip():
-        norm_buyer_phone = _clean_phone(buyer_phone)
-        buyer_row = db.scalar(select(Buyer).where(Buyer.phone == norm_buyer_phone))
-        if buyer_row is None:
-            buyer_row = Buyer(
-                phone=norm_buyer_phone,
-                name=(buyer_name or "Comprador").strip(),
-                zone=buyer_zone.strip(),
-                address=buyer_address.strip(),
-            )
-            db.add(buyer_row)
+
+    def _upsert_buyer(phone_val: str, name_val: str, zone_val: str, addr_val: str) -> int | None:
+        if not phone_val:
+            return None
+        b = db.scalar(select(Buyer).where(Buyer.phone == phone_val))
+        if b is None:
+            b = Buyer(phone=phone_val, name=name_val or "Comprador", zone=zone_val, address=addr_val)
+            db.add(b)
             db.flush()
         else:
-            if buyer_name.strip():
-                buyer_row.name = buyer_name.strip()
-            if buyer_zone.strip():
-                buyer_row.zone = buyer_zone.strip()
-            if buyer_address.strip():
-                buyer_row.address = buyer_address.strip()
-        buyer_id = buyer_row.id
+            if name_val:
+                b.name = name_val
+            if zone_val:
+                b.zone = zone_val
+            if addr_val:
+                b.address = addr_val
+        return b.id
+
+    first_item = normalized_items[0] if normalized_items else None
+    buyer_id = (
+        _upsert_buyer(
+            first_item["buyer_phone"],
+            first_item["buyer_name"],
+            first_item["buyer_zone"],
+            first_item["buyer_address"],
+        )
+        if first_item
+        else None
+    )
+    summary_buyer_name = (
+        ", ".join(it["buyer_name"] for it in normalized_items)[:120]
+        if len(normalized_items) > 1
+        else (first_item["buyer_name"] if first_item else buyer_name.strip())
+    )
+    summary_buyer_phone = first_item["buyer_phone"] if first_item else ""
+    summary_content = (
+        f"{len(normalized_items)} paquetes ({', '.join(it['buyer_name'] for it in normalized_items)})"[:300]
+        if len(normalized_items) > 1
+        else (first_item["declared_content"] if first_item else (declared_content or package_description).strip())
+    )
 
     req = PickupRequest(
         code=_gen_code(db, PickupRequest, "REC"),
@@ -321,11 +392,11 @@ def create_pickup_order(
         destination_center_name=dest_name or seller.trusted_center_name or "Paquetería por confirmar",
         package_description=package_description.strip(),
         buyer_id=buyer_id,
-        buyer_name=buyer_name.strip(),
-        buyer_phone=norm_buyer_phone,
-        buyer_zone=buyer_zone.strip(),
-        buyer_address=buyer_address.strip(),
-        declared_content=(declared_content or package_description).strip(),
+        buyer_name=summary_buyer_name,
+        buyer_phone=summary_buyer_phone,
+        buyer_zone=(first_item["buyer_zone"] if first_item else buyer_zone.strip()),
+        buyer_address=(first_item["buyer_address"] if first_item else buyer_address.strip()),
+        declared_content=summary_content,
         cod_on_delivery=bool(cod_on_delivery),
         cod_amount_bs=Decimal(str(cod_amount_bs or 0)),
         base_fee_bs=dec["base_fee_bs"],
@@ -342,6 +413,22 @@ def create_pickup_order(
     )
     db.add(req)
     db.flush()
+    for it in normalized_items:
+        it_buyer_id = _upsert_buyer(it["buyer_phone"], it["buyer_name"], it["buyer_zone"], it["buyer_address"])
+        db.add(
+            PickupItem(
+                request_id=req.id,
+                buyer_id=it_buyer_id,
+                buyer_name=it["buyer_name"][:120],
+                buyer_phone=it["buyer_phone"][:20],
+                buyer_zone=it["buyer_zone"][:80],
+                buyer_address=it["buyer_address"][:240],
+                declared_content=it["declared_content"][:300],
+                weight_kg=it["weight_kg"],
+                cod_on_delivery=it["cod_on_delivery"],
+                cod_amount_bs=it["cod_amount_bs"],
+            )
+        )
     pickup = Pickup(request_id=req.id, status="pendiente_asignacion")
     db.add(pickup)
     db.commit()
@@ -350,6 +437,7 @@ def create_pickup_order(
     if get_settings().feature_intake_qr:
         intake_token, _ = intake_qr.issue_intake_qr(db, pickup.id)
         quote["qr_ingreso_token"] = intake_token
+    quote["paquetes_registrados"] = len(normalized_items)
     return req, pickup, quote
 
 

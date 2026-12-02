@@ -4,6 +4,7 @@ repartidores, validación QR/PIN y directorio curado de paqueterías aliadas.
 Todas las herramientas están protegidas por feature flags y verifican el rol/teléfono
 desde el objeto Ctx del servidor (nunca confían en datos no autorizados del prompt).
 """
+import json
 import re
 from decimal import Decimal
 
@@ -218,12 +219,24 @@ def crear_pedido_recojo(
     contenido: str = "",
     cobro_destino: bool = False,
     monto_cobro_destino_bs: float = 0.0,
+    paquetes: list | str | None = None,
     tarifa_paqueteria_bs: float = 0.0,
 ) -> dict:
     if not get_settings().feature_first_mile_pickup:
         return {"error": "El servicio de recojo a domicilio no está habilitado por ahora."}
     if not (direccion_recojo or "").strip():
         return {"error": "Indícame tu dirección exacta en La Paz para coordinar el recojo."}
+    parsed_items: list[dict] = []
+    if isinstance(paquetes, str) and paquetes.strip():
+        try:
+            loaded = json.loads(paquetes)
+            if isinstance(loaded, list):
+                parsed_items = [x for x in loaded if isinstance(x, dict)]
+        except ValueError:
+            parsed_items = []
+    elif isinstance(paquetes, list):
+        parsed_items = [x for x in paquetes if isinstance(x, dict)]
+
     pid = _to_int(partner_center_id, 0) if str(partner_center_id or "").strip() else None
     try:
         req, pickup, quote = log_svc.create_pickup_order(
@@ -236,7 +249,7 @@ def crear_pedido_recojo(
             extra_km=_to_float(km_adicionales, 0.0),
             weight_kg=_to_float(peso_kg, 1.0),
             oversized=_to_bool(voluminoso, False),
-            num_items=_to_int(num_articulos, 1),
+            num_items=max(_to_int(num_articulos, 1), len(parsed_items) or 1),
             restricted_window=_to_bool(ventana_restringida, False),
             time_window=horario,
             partner_center_id=pid,
@@ -249,6 +262,7 @@ def crear_pedido_recojo(
             declared_content=contenido or descripcion,
             cod_on_delivery=_to_bool(cobro_destino, False),
             cod_amount_bs=_to_dec(monto_cobro_destino_bs),
+            items=parsed_items,
             center_fee_bs=_to_dec(tarifa_paqueteria_bs),
             tenant_id=ctx.tenant_id or ctx.tenant_scope,
         )
@@ -260,8 +274,9 @@ def crear_pedido_recojo(
         "codigo": req.code,
         "estado": pickup.status,
         "paqueteria_destino": req.destination_center_name,
+        "paquetes_registrados": quote.get("paquetes_registrados", req.num_items),
         "total_bs": quote["desglose_bs"]["total"],
-        "nota": "Pedido confirmado. Enseguida asignamos un repartidor verificado y te avisamos por acá.",
+        "nota": "Pedido confirmado con todos los destinatarios. Enseguida asignamos un repartidor verificado.",
     }
     if quote.get("qr_ingreso_token"):
         out["qr_ingreso_token"] = quote["qr_ingreso_token"]
@@ -698,6 +713,27 @@ LOGISTICS_SCHEMAS = {
                 "contenido": {"type": "string"},
                 "cobro_destino": {"type": "boolean"},
                 "monto_cobro_destino_bs": {"type": "number"},
+                "paquetes": {
+                    "type": "array",
+                    "description": (
+                        "Lista de TODOS los paquetes/compradores incluidos en este recojo (obligatorio cuando hay "
+                        "2 o más compradores distintos)."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "comprador_nombre": {"type": "string"},
+                            "comprador_telefono": {"type": "string"},
+                            "comprador_zona": {"type": "string"},
+                            "comprador_direccion": {"type": "string"},
+                            "contenido": {"type": "string"},
+                            "peso_kg": {"type": "number"},
+                            "cobro_destino": {"type": "boolean"},
+                            "monto_cobro_destino_bs": {"type": "number"},
+                        },
+                        "required": ["comprador_nombre", "comprador_telefono"],
+                    },
+                },
                 "tarifa_paqueteria_bs": {"type": "number"},
             },
             "required": ["direccion_recojo"],
@@ -881,6 +917,9 @@ def logistics_prompt_addon(role: str) -> str:
         "- Al registrar un envío del vendedor, extrae comprador, teléfono, zona, contenido, "
         "peso y cobro en destino de su mensaje natural; "
         "si falta algún dato, pregunta solo lo que falta.\n"
+        "- MÚLTIPLES PAQUETES/DESTINATARIOS: si el vendedor envía varios paquetes para personas distintas "
+        "en un mismo recojo, SIEMPRE pásalos TODOS dentro de la lista `paquetes` de `crear_pedido_recojo` "
+        "(uno por cada comprador con su nombre y teléfono). Jamás omitas destinatarios ni pongas solo el primero.\n"
         "- REGLA DE ORO DE INFORMACIÓN SENSIBLE: NUNCA reveles comisiones de la plataforma, cuánto cobra la paquetería, "
         "desglose de paquetería, precios de otras aliadas ni ingresos de la plataforma. "
         "Al vendedor y cliente muéstrales SOLO el TOTAL a pagar (o 'sin costo adicional' si retira en mostrador).\n"

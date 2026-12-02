@@ -27,6 +27,17 @@ class PickupQuoteIn(BaseModel):
     optional_delivery_fee_bs: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
 
 
+class PickupItemIn(BaseModel):
+    buyer_name: str = Field(default="", max_length=120)
+    buyer_phone: str = Field(default="", max_length=25)
+    buyer_zone: str = Field(default="", max_length=80)
+    buyer_address: str = Field(default="", max_length=240)
+    declared_content: str = Field(default="", max_length=300)
+    weight_kg: float = Field(default=1.0, ge=0.1, le=100.0)
+    cod_on_delivery: bool = False
+    cod_amount_bs: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+
+
 class PickupCreateIn(PickupQuoteIn):
     seller_phone: str = Field(min_length=7, max_length=25)
     seller_name: str = Field(default="", max_length=120)
@@ -42,6 +53,7 @@ class PickupCreateIn(PickupQuoteIn):
     declared_content: str = Field(default="", max_length=300)
     cod_on_delivery: bool = False
     cod_amount_bs: Decimal = Field(default=Decimal("0.00"), ge=Decimal("0.00"))
+    items: list[PickupItemIn] = Field(default_factory=list)
 
 
 class DeliveryQuoteIn(BaseModel):

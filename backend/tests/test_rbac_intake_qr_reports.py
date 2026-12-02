@@ -312,3 +312,61 @@ def test_courier_receives_intake_qr_automatically_on_whatsapp_and_portal(client,
     assert qr_portal.status_code == 200
     assert qr_portal.json()["token"].startswith("ING-")
     assert qr_portal.json()["qr_data_uri"].startswith("data:image/png;base64,")
+
+
+def test_multi_recipient_pickup_creates_individual_packages_and_notifies_all_buyers(client):
+    owner_headers = _register_partner_owner(client, email="aliada_batch@saturna.com", name="Paquetería Illimani Batch")
+
+    # Vendedor registra 1 recojo con 3 paquetes para 3 compradores distintos
+    rp = client.post(
+        "/logistics/pickups",
+        json={
+            "seller_phone": "59167656099",
+            "seller_name": "Tienda San Pedro",
+            "seller_type": "domicilio_particular",
+            "pickup_address": "Calle Luis Crespo 300",
+            "zone": "San Pedro",
+            "weight_kg": 10.0,
+            "destination_center_name": "Paquetería Illimani Batch",
+            "items": [
+                {
+                    "buyer_name": "Luis Zeballos",
+                    "buyer_phone": "67656099",
+                    "buyer_zone": "Irpavi",
+                    "declared_content": "Chamarra",
+                    "weight_kg": 3.0,
+                },
+                {
+                    "buyer_name": "Maria Zonia",
+                    "buyer_phone": "72577865",
+                    "buyer_zone": "El Alto 16 de Julio",
+                    "declared_content": "Zapatos",
+                    "weight_kg": 3.5,
+                },
+                {
+                    "buyer_name": "Mamani Mamani",
+                    "buyer_phone": "73334455",
+                    "buyer_zone": "Lomas de Achumani",
+                    "declared_content": "Mochila",
+                    "weight_kg": 3.5,
+                },
+            ],
+        },
+    )
+    assert rp.status_code == 201, rp.text
+    assert rp.json()["paquetes_registrados"] == 3
+    intake_token = rp.json()["qr_ingreso_token"]
+
+    # Al escanear el QR de ingreso en la paquetería, se crean 3 paquetes separados (uno por comprador)
+    scan = client.post("/partner-ops/intake-qr/scan", headers=owner_headers, json={"token": intake_token})
+    assert scan.status_code == 200, scan.text
+    created = scan.json()["paquetes_creados"]
+    assert len(created) == 3
+    assert {c["comprador_nombre"] for c in created} == {"Luis Zeballos", "Maria Zonia", "Mamani Mamani"}
+    assert {c["comprador_telefono"] for c in created} == {"59167656099", "59172577865", "59173334455"}
+    assert len({c["package_code"] for c in created}) == 3
+
+    # Los 3 paquetes aparecen en la lista real de paquetes de la paquetería
+    pkgs_list = client.get("/packages", headers=owner_headers).json()["items"]
+    assert len(pkgs_list) == 3
+    assert {p["buyer_name"] for p in pkgs_list} == {"Luis Zeballos", "Maria Zonia", "Mamani Mamani"}

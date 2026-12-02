@@ -50,7 +50,10 @@ def partner_ops_overview(db: DB, tenant: CurrentTenant, _user: CurrentUser):
     pickups = db.scalars(
         select(Pickup)
         .join(PickupRequest, PickupRequest.id == Pickup.request_id)
-        .options(selectinload(Pickup.request), selectinload(Pickup.courier).selectinload(Courier.documents))
+        .options(
+            selectinload(Pickup.request).selectinload(PickupRequest.items),
+            selectinload(Pickup.courier).selectinload(Courier.documents),
+        )
         .where(
             or_(
                 PickupRequest.tenant_id == tenant.id,
@@ -121,6 +124,16 @@ def partner_ops_overview(db: DB, tenant: CurrentTenant, _user: CurrentUser):
                 "seller_name": pk.request.seller_name,
                 "intake_qr_validated": pk.intake_qr_validated_at is not None,
                 "courier_name": pk.courier.name if pk.courier else None,
+                "paquetes_detalle": [
+                    {
+                        "buyer_name": it.buyer_name,
+                        "buyer_phone": it.buyer_phone,
+                        "buyer_zone": it.buyer_zone,
+                        "declared_content": it.declared_content,
+                        "package_id": it.package_id,
+                    }
+                    for it in pk.request.items
+                ],
                 "created_at": pk.created_at,
             }
             for pk in pickups

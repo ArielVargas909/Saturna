@@ -92,28 +92,46 @@ export default function PartnerOpsPage() {
         {scanResult && (
           <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
             <p className="font-bold">{scanResult.mensaje}</p>
-            <div className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
-              <p>
-                <strong>Comprador:</strong> {scanResult.datos_paquete.comprador_nombre} (
-                {scanResult.datos_paquete.comprador_telefono})
-              </p>
-              <p>
-                <strong>Vendedor:</strong> {scanResult.datos_paquete.vendedor_nombre}
-              </p>
-              <p>
-                <strong>Contenido declarado:</strong> {scanResult.datos_paquete.contenido_declarado}
-              </p>
-              <p>
-                <strong>Peso / Artículos:</strong> {scanResult.datos_paquete.peso_kg} kg (
-                {scanResult.datos_paquete.cantidad_articulos})
-              </p>
-              <p>
-                <strong>Pedido / Paquete:</strong> {scanResult.pickup_code} → {scanResult.package_code}
-              </p>
-              <p>
-                <strong>Aviso WhatsApp:</strong> {scanResult.notificacion_estado}
-              </p>
-            </div>
+            <p className="mt-0.5 text-xs text-emerald-800">
+              Recojo {scanResult.pickup_code} · Vendedor: {scanResult.datos_paquete.vendedor_nombre}
+            </p>
+            {scanResult.paquetes_creados && scanResult.paquetes_creados.length > 0 ? (
+              <div className="mt-3 space-y-2">
+                {scanResult.paquetes_creados.map((p) => (
+                  <div key={p.package_id} className="rounded-lg border border-emerald-200 bg-white/80 p-2.5 text-xs">
+                    <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
+                      <span className="font-mono text-emerald-900">{p.package_code}</span>
+                      <span className="text-[11px] font-semibold text-emerald-700">
+                        Aviso WhatsApp: {p.notificacion_estado}
+                      </span>
+                    </div>
+                    <p className="mt-1">
+                      <strong>Comprador:</strong> {p.comprador_nombre} ({p.comprador_telefono})
+                      {p.comprador_zona ? ` · Zona ${p.comprador_zona}` : ""}
+                    </p>
+                    <p>
+                      <strong>Contenido:</strong> {p.contenido_declarado} ({p.peso_kg} kg)
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
+                <p>
+                  <strong>Comprador:</strong> {scanResult.datos_paquete.comprador_nombre} (
+                  {scanResult.datos_paquete.comprador_telefono})
+                </p>
+                <p>
+                  <strong>Contenido declarado:</strong> {scanResult.datos_paquete.contenido_declarado}
+                </p>
+                <p>
+                  <strong>Paquete:</strong> {scanResult.package_code}
+                </p>
+                <p>
+                  <strong>Aviso WhatsApp:</strong> {scanResult.notificacion_estado}
+                </p>
+              </div>
+            )}
           </div>
         )}
       </section>

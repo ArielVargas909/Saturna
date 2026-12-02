@@ -52,6 +52,18 @@ export interface IntakeScanResult {
   pickup_code: string;
   package_code: string;
   notificacion_estado: string;
+  paquetes_creados?: Array<{
+    package_id: number;
+    package_code: string;
+    comprador_nombre: string;
+    comprador_telefono: string;
+    comprador_zona: string;
+    contenido_declarado: string;
+    peso_kg: number;
+    cobro_destino: boolean;
+    monto_cobro_destino_bs: number;
+    notificacion_estado: string;
+  }>;
   datos_paquete: {
     comprador_nombre: string;
     comprador_telefono: string;

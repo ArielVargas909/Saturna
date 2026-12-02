@@ -17,6 +17,7 @@ from app.modules.logistics.models import (
     Delivery,
     LogisticsIncident,
     Pickup,
+    PickupRequest,
     PlatformCommission,
     Seller,
     TransferEvidence,
@@ -82,7 +83,10 @@ def superadmin_overview(db: DB, _admin: CurrentSuperAdmin):
     _require_superadmin_flag()
     pickups = db.scalars(
         select(Pickup)
-        .options(selectinload(Pickup.request), selectinload(Pickup.courier))
+        .options(
+            selectinload(Pickup.request).selectinload(PickupRequest.items),
+            selectinload(Pickup.courier),
+        )
         .order_by(Pickup.id.desc())
         .limit(120)
     ).all()
@@ -143,6 +147,16 @@ def superadmin_overview(db: DB, _admin: CurrentSuperAdmin):
                 "buyer_name": p.request.buyer_name,
                 "buyer_phone": p.request.buyer_phone,
                 "declared_content": p.request.declared_content or p.request.package_description,
+                "paquetes_detalle": [
+                    {
+                        "buyer_name": it.buyer_name,
+                        "buyer_phone": it.buyer_phone,
+                        "buyer_zone": it.buyer_zone,
+                        "declared_content": it.declared_content,
+                        "package_id": it.package_id,
+                    }
+                    for it in p.request.items
+                ],
                 "pickup_address": p.request.pickup_address,
                 "pickup_zone": p.request.pickup_zone,
                 "num_items": p.request.num_items,

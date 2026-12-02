@@ -145,6 +145,7 @@ def create_pickup(data: PickupCreateIn, db: DB):
         declared_content=data.declared_content,
         cod_on_delivery=data.cod_on_delivery,
         cod_amount_bs=data.cod_amount_bs,
+        items=[i.model_dump() for i in data.items],
         center_fee_bs=data.center_fee_bs,
         optional_delivery_fee_bs=data.optional_delivery_fee_bs,
     )
@@ -154,6 +155,7 @@ def create_pickup(data: PickupCreateIn, db: DB):
         "code": req.code,
         "status": pickup.status,
         "destination_center_name": req.destination_center_name,
+        "paquetes_registrados": quote.get("paquetes_registrados", req.num_items),
         "total_bs": quote["desglose_bs"]["total"],
     }
     if quote.get("qr_ingreso_token"):

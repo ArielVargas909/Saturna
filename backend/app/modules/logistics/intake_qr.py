@@ -18,7 +18,7 @@ from app.core.config import get_settings
 from app.core.timeutil import to_local, utcnow
 from app.models import Package, Tenant, User
 from app.modules.logistics import pricing
-from app.modules.logistics.models import Pickup, PlatformCommission
+from app.modules.logistics.models import Pickup, PickupRequest, PlatformCommission
 from app.modules.logistics.rbac_models import IntakeQRToken, QREvent
 from app.modules.notifications import service as notif_service
 from app.modules.notifications import whatsapp
@@ -188,7 +188,7 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
 
     pickup = db.scalar(
         select(Pickup)
-        .options(selectinload(Pickup.request), selectinload(Pickup.courier))
+        .options(selectinload(Pickup.request).selectinload(PickupRequest.items), selectinload(Pickup.courier))
         .where(Pickup.id == row.pickup_id)
     )
     if pickup is None:
@@ -196,34 +196,69 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
         raise HTTPException(404, "Recojo asociado no encontrado")
     req = pickup.request
 
-    # Crear paquete estándar en la tabla existente `packages` (cero captura manual en paquetería)
-    buyer_phone = req.buyer_phone or req.seller_phone
-    buyer_name = req.buyer_name or "Comprador"
-    description = req.declared_content or req.package_description or "Paquete ingresado por recojo"
-    if req.cod_on_delivery and req.cod_amount_bs > 0:
-        description = f"{description} [Cobro en destino: Bs {req.cod_amount_bs:.2f}]"[:240]
-
-    pkg = Package(
-        tenant_id=tenant.id,
-        code=pkgs.generate_code(db),
-        buyer_phone=buyer_phone,
-        buyer_name=buyer_name,
-        sender=req.seller_name or "Vendedor",
-        description=description[:240],
-        state="REGISTRADO",
-        custody_deadline=now + timedelta(days=tenant.custody_days),
+    # Crear 1 Package por cada destinatario registrado en el recojo (soporta lotes multi-comprador)
+    raw_items = list(req.items)
+    entries = (
+        [
+            {
+                "item_obj": it,
+                "buyer_name": it.buyer_name or "Comprador",
+                "buyer_phone": it.buyer_phone or req.seller_phone,
+                "buyer_zone": it.buyer_zone or "",
+                "content": it.declared_content or req.declared_content or req.package_description or "Paquete",
+                "weight_kg": it.weight_kg,
+                "cod_on_delivery": it.cod_on_delivery,
+                "cod_amount_bs": it.cod_amount_bs,
+            }
+            for it in raw_items
+        ]
+        if raw_items
+        else [
+            {
+                "item_obj": None,
+                "buyer_name": req.buyer_name or "Comprador",
+                "buyer_phone": req.buyer_phone or req.seller_phone,
+                "buyer_zone": req.buyer_zone or "",
+                "content": req.declared_content or req.package_description or "Paquete ingresado por recojo",
+                "weight_kg": req.weight_kg,
+                "cod_on_delivery": req.cod_on_delivery,
+                "cod_amount_bs": req.cod_amount_bs,
+            }
+        ]
     )
-    db.add(pkg)
-    db.flush()
-    pkgs.add_event(
-        db,
-        pkg.id,
-        "INGRESO_QR",
-        f"Ingresado vía QR de ingreso ({req.code}) desde vendedor {req.seller_name}.",
-        user.id,
-    )
 
-    pickup.package_id = pkg.id
+    created_pairs: list[tuple[Package, dict]] = []
+    for entry in entries:
+        desc = entry["content"]
+        if entry["buyer_zone"]:
+            desc = f"{desc} · Zona {entry['buyer_zone']}"
+        if entry["cod_on_delivery"] and entry["cod_amount_bs"] > 0:
+            desc = f"{desc} [Cobro en destino: Bs {entry['cod_amount_bs']:.2f}]"
+        pkg = Package(
+            tenant_id=tenant.id,
+            code=pkgs.generate_code(db),
+            buyer_phone=entry["buyer_phone"],
+            buyer_name=entry["buyer_name"],
+            sender=req.seller_name or "Vendedor",
+            description=desc[:240],
+            state="REGISTRADO",
+            custody_deadline=now + timedelta(days=tenant.custody_days),
+        )
+        db.add(pkg)
+        db.flush()
+        pkgs.add_event(
+            db,
+            pkg.id,
+            "INGRESO_QR",
+            f"Ingresado vía QR de ingreso ({req.code}) desde vendedor {req.seller_name}.",
+            user.id,
+        )
+        if entry["item_obj"] is not None:
+            entry["item_obj"].package_id = pkg.id
+        created_pairs.append((pkg, entry))
+
+    first_pkg, first_entry = created_pairs[0]
+    pickup.package_id = first_pkg.id
     pickup.status = "entregado_en_paqueteria"
     pickup.delivered_to_center_at = now
     pickup.intake_qr_validated_at = now
@@ -243,7 +278,7 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
                 tenant_id=tenant.id,
                 order_kind="recojo",
                 order_id=pickup.id,
-                package_id=pkg.id,
+                package_id=first_pkg.id,
                 order_code=req.code,
                 commission_bs=pricing.COMMISSION_PICKUP_BS,
                 courier_fee_bs=req.courier_fee_bs,
@@ -255,48 +290,73 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
         db,
         order_kind="pickup",
         order_id=pickup.id,
-        package_id=pkg.id,
+        package_id=first_pkg.id,
         qr_type="ingreso",
         scanned_by_role="paqueteria",
         scanned_by_id=user.id,
         scanned_by_phone=user.phone or "",
         result="valido",
-        reason=f"Ingreso confirmado en {tenant.name}; paquete {pkg.code} creado",
+        reason=f"Ingreso confirmado en {tenant.name}; {len(created_pairs)} paquete(s) creado(s)",
     )
     db.commit()
 
-    # Dispara el flujo EXISTENTE de notificación automática al comprador sin modificarlo
-    notif = notif_service.send_arrival(db, pkg, tenant, user.id)
-    if notif.status in ("sent", "simulated"):
+    # Dispara el flujo EXISTENTE de notificación automática a CADA comprador registrado
+    created_summary = []
+    any_notified = False
+    for pkg, entry in created_pairs:
+        notif = notif_service.send_arrival(db, pkg, tenant, user.id)
+        if notif.status in ("sent", "simulated"):
+            any_notified = True
+        created_summary.append(
+            {
+                "package_id": pkg.id,
+                "package_code": pkg.code,
+                "comprador_nombre": entry["buyer_name"],
+                "comprador_telefono": entry["buyer_phone"],
+                "comprador_zona": entry["buyer_zone"],
+                "contenido_declarado": entry["content"],
+                "peso_kg": entry["weight_kg"],
+                "cobro_destino": entry["cod_on_delivery"],
+                "monto_cobro_destino_bs": float(entry["cod_amount_bs"]),
+                "notificacion_estado": notif.status,
+            }
+        )
+    if any_notified:
         pickup.status = "notificado_al_comprador"
         db.commit()
 
+    codes_txt = ", ".join(f"{p['package_code']} ({p['comprador_nombre']})" for p in created_summary)
     whatsapp.send_text(
         req.seller_phone,
-        f"¡Confirmado! Tu envío {req.code} ya ingresó en {tenant.name} (código {pkg.code}) "
-        f"y avisamos automáticamente a {buyer_name}.",
+        f"¡Confirmado! Ingresaron {len(created_summary)} paquete(s) de tu recojo {req.code} en {tenant.name}: "
+        f"{codes_txt}. Ya avisamos automáticamente a cada comprador.",
     )
 
-    # Respuesta operativa para pantalla de la paquetería (SIN comisiones ni desglose de precios)
+    first_notif_status = created_summary[0]["notificacion_estado"]
     return {
         "ok": True,
-        "mensaje": f"Ingreso confirmado. Paquete {pkg.code} creado y comprador notificado.",
+        "mensaje": (
+            f"Ingreso confirmado. Se crearon {len(created_summary)} paquete(s) y se notificó a cada comprador."
+            if len(created_summary) > 1
+            else f"Ingreso confirmado. Paquete {first_pkg.code} creado y comprador notificado."
+        ),
         "pickup_id": pickup.id,
         "pickup_code": req.code,
         "pickup_status": pickup.status,
-        "package_id": pkg.id,
-        "package_code": pkg.code,
-        "notificacion_estado": notif.status,
+        "package_id": first_pkg.id,
+        "package_code": first_pkg.code,
+        "notificacion_estado": first_notif_status,
         "ingresado_en": to_local(now).strftime("%d/%m/%Y %H:%M"),
+        "paquetes_creados": created_summary,
         "datos_paquete": {
-            "comprador_nombre": buyer_name,
-            "comprador_telefono": buyer_phone,
-            "comprador_zona": req.buyer_zone,
-            "contenido_declarado": req.declared_content or req.package_description,
+            "comprador_nombre": first_entry["buyer_name"],
+            "comprador_telefono": first_entry["buyer_phone"],
+            "comprador_zona": first_entry["buyer_zone"],
+            "contenido_declarado": first_entry["content"],
             "peso_kg": req.weight_kg,
-            "cantidad_articulos": req.num_items,
+            "cantidad_articulos": len(created_summary),
             "vendedor_nombre": req.seller_name,
-            "cobro_destino": req.cod_on_delivery,
-            "monto_cobro_destino_bs": float(req.cod_amount_bs),
+            "cobro_destino": first_entry["cod_on_delivery"],
+            "monto_cobro_destino_bs": float(first_entry["cod_amount_bs"]),
         },
     }

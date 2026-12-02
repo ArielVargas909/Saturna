@@ -158,6 +158,29 @@ class PickupRequest(Base):
         String(30), default="confirmado", index=True
     )  # cotizado | confirmado | cancelado
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    items: Mapped[list["PickupItem"]] = relationship(
+        back_populates="request", order_by="PickupItem.id", cascade="all, delete-orphan"
+    )
+
+
+class PickupItem(Base):
+    """Cada paquete individual dentro de un mismo recojo (soporta múltiples compradores por recojo)."""
+
+    __tablename__ = "pickup_items"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("pickup_requests.id"), index=True)
+    buyer_id: Mapped[int | None] = mapped_column(ForeignKey("buyers.id"), nullable=True, index=True)
+    buyer_name: Mapped[str] = mapped_column(String(120), default="")
+    buyer_phone: Mapped[str] = mapped_column(String(20), default="", index=True)
+    buyer_zone: Mapped[str] = mapped_column(String(80), default="")
+    buyer_address: Mapped[str] = mapped_column(String(240), default="")
+    declared_content: Mapped[str] = mapped_column(String(300), default="")
+    weight_kg: Mapped[float] = mapped_column(Float, default=1.0)
+    cod_on_delivery: Mapped[bool] = mapped_column(Boolean, default=False)
+    cod_amount_bs: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0.00"))
+    package_id: Mapped[int | None] = mapped_column(ForeignKey("packages.id"), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    request: Mapped[PickupRequest] = relationship(back_populates="items")
 
 
 class Pickup(Base):
