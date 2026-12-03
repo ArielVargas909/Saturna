@@ -1,9 +1,152 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { ErrorNote, Field } from "../../components/ui";
 import { API_BASE, ApiError } from "../../lib/api";
 
-const ZONES = ["Centro", "Miraflores", "Sopocachi", "San Pedro", "San Jorge", "Obrajes", "Calacoto", "Achumani"];
+const PRESET_ZONES = [
+  "Centro",
+  "Miraflores",
+  "Sopocachi",
+  "San Pedro",
+  "San Jorge",
+  "Obrajes",
+  "Calacoto",
+  "Achumani",
+];
+
+function compressImageToDataUrl(file: File, maxDim = 1024, quality = 0.72): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("No se pudo leer la imagen seleccionada."));
+    reader.onload = () => {
+      const src = String(reader.result || "");
+      const img = new Image();
+      img.onerror = () => reject(new Error("Archivo de imagen inválido."));
+      img.onload = () => {
+        let { width, height } = img;
+        if (width > maxDim || height > maxDim) {
+          const ratio = Math.min(maxDim / width, maxDim / height);
+          width = Math.max(1, Math.round(width * ratio));
+          height = Math.max(1, Math.round(height * ratio));
+        }
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(src);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.src = src;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+function PhotoPicker({
+  label,
+  hint,
+  value,
+  onChange,
+}: {
+  label: string;
+  hint?: string;
+  value: string;
+  onChange: (dataUrl: string) => void;
+}) {
+  const cameraRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+
+  const handleFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setErr("Selecciona una imagen válida (JPG, PNG o foto de cámara).");
+      return;
+    }
+    setBusy(true);
+    setErr("");
+    try {
+      const compressed = await compressImageToDataUrl(file);
+      onChange(compressed);
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Error al procesar la foto.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3">
+      <div className="flex items-start justify-between gap-2">
+        <div>
+          <p className="text-sm font-semibold text-slate-800">{label}</p>
+          {hint && <p className="text-[11px] text-slate-500">{hint}</p>}
+        </div>
+        {value && (
+          <button
+            type="button"
+            onClick={() => onChange("")}
+            className="text-xs font-semibold text-rose-600 hover:underline"
+          >
+            Quitar
+          </button>
+        )}
+      </div>
+
+      <input
+        ref={cameraRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        onChange={handleFile}
+        className="hidden"
+      />
+      <input
+        ref={fileRef}
+        type="file"
+        accept="image/*"
+        onChange={handleFile}
+        className="hidden"
+      />
+
+      <div className="mt-2.5 flex flex-wrap gap-2">
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => cameraRef.current?.click()}
+          className="rounded-lg bg-brand-900 px-3 py-1.5 text-xs font-bold text-white hover:bg-brand-700 disabled:opacity-50"
+        >
+          📷 Tomar foto
+        </button>
+        <button
+          type="button"
+          disabled={busy}
+          onClick={() => fileRef.current?.click()}
+          className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+        >
+          📁 Subir desde equipo / galería
+        </button>
+        {busy && <span className="self-center text-xs text-slate-500">Procesando foto…</span>}
+      </div>
+
+      {err && <p className="mt-2 text-xs text-rose-600">{err}</p>}
+
+      {value && (
+        <div className="mt-3 flex items-center gap-3 rounded-lg border border-emerald-200 bg-white p-2">
+          <img src={value} alt={label} className="h-16 w-24 rounded object-cover" />
+          <p className="text-xs font-semibold text-emerald-700">✔ Foto lista para enviar</p>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export default function CourierApplyPage() {
   const [name, setName] = useState("");
@@ -11,14 +154,49 @@ export default function CourierApplyPage() {
   const [ciNumber, setCiNumber] = useState("");
   const [vehicleType, setVehicleType] = useState<"moto" | "bici" | "scooter">("moto");
   const [zones, setZones] = useState<string[]>(["Centro", "Miraflores"]);
-  const [ciRef, setCiRef] = useState("");
-  const [rejapRef, setRejapRef] = useState("");
-  const [vehicleRef, setVehicleRef] = useState("");
+  const [customZoneInput, setCustomZoneInput] = useState("");
+  const [ciFront, setCiFront] = useState("");
+  const [ciBack, setCiBack] = useState("");
+  const [rejapPhoto, setRejapPhoto] = useState("");
+  const [vehiclePhoto, setVehiclePhoto] = useState("");
   const [accepted, setAccepted] = useState(false);
+  const [validationErr, setValidationErr] = useState("");
   const [submitted, setSubmitted] = useState(false);
 
   const toggleZone = (z: string) =>
     setZones((prev) => (prev.includes(z) ? prev.filter((x) => x !== z) : [...prev, z]));
+
+  const addCustomZones = () => {
+    const parts = customZoneInput
+      .split(/[,;/]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    if (parts.length === 0) return;
+    setZones((prev) => {
+      const next = [...prev];
+      for (const p of parts) {
+        if (!next.some((existing) => existing.toLowerCase() === p.toLowerCase())) {
+          next.push(p);
+        }
+      }
+      return next;
+    });
+    setCustomZoneInput("");
+  };
+
+  const finalZonesList = () => {
+    const extra = customZoneInput
+      .split(/[,;/]+/)
+      .map((x) => x.trim())
+      .filter(Boolean);
+    const merged = [...zones];
+    for (const p of extra) {
+      if (!merged.some((existing) => existing.toLowerCase() === p.toLowerCase())) {
+        merged.push(p);
+      }
+    }
+    return merged.length > 0 ? merged : ["Centro"];
+  };
 
   const submitMut = useMutation({
     mutationFn: async () => {
@@ -30,11 +208,12 @@ export default function CourierApplyPage() {
           phone,
           ci_number: ciNumber,
           vehicle_type: vehicleType,
-          zones: zones.length > 0 ? zones : ["Centro"],
+          zones: finalZonesList(),
           accepted_liability: accepted,
-          ci_media_ref: ciRef || `ci-${ciNumber || phone}`,
-          rejap_media_ref: rejapRef || `rejap-${phone}`,
-          vehicle_media_ref: vehicleRef || `vehiculo-${vehicleType}`,
+          ci_front_media_ref: ciFront,
+          ci_back_media_ref: ciBack,
+          rejap_media_ref: rejapPhoto,
+          vehicle_media_ref: vehiclePhoto,
         }),
       });
       const body = await res.json().catch(() => null);
@@ -44,6 +223,28 @@ export default function CourierApplyPage() {
     onSuccess: () => setSubmitted(true),
   });
 
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!ciFront) {
+      setValidationErr("Sube o toma la foto del ANVERSO (frente) de tu Carnet de Identidad.");
+      return;
+    }
+    if (!ciBack) {
+      setValidationErr("Sube o toma la foto del REVERSO (atrás) de tu Carnet de Identidad.");
+      return;
+    }
+    if (!rejapPhoto) {
+      setValidationErr("Sube o toma la foto de tu certificado REJAP.");
+      return;
+    }
+    if (!vehiclePhoto) {
+      setValidationErr("Sube o toma una foto de tu vehículo.");
+      return;
+    }
+    setValidationErr("");
+    submitMut.mutate();
+  };
+
   if (submitted) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4">
@@ -51,13 +252,15 @@ export default function CourierApplyPage() {
           <p className="text-3xl">✔</p>
           <h1 className="mt-2 text-xl font-black text-slate-900">¡Postulación recibida!</h1>
           <p className="mt-2 text-sm text-slate-600">
-            Tus datos quedaron en estado <strong>pendiente de revisión</strong>. Un administrador verificará tu CI,
-            REJAP y vehículo y te avisaremos por WhatsApp si eres aprobado.
+            Tus datos y fotos (CI anverso/reverso, REJAP y vehículo) quedaron en estado{" "}
+            <strong>pendiente de revisión</strong>. Te avisaremos por WhatsApp cuando seas aprobado.
           </p>
         </div>
       </div>
     );
   }
+
+  const customSelected = zones.filter((z) => !PRESET_ZONES.includes(z));
 
   return (
     <div className="min-h-screen bg-slate-50 px-4 py-8">
@@ -65,17 +268,11 @@ export default function CourierApplyPage() {
         <p className="text-xs font-bold uppercase tracking-wider text-cyan-700">Saturna · La Paz, Bolivia</p>
         <h1 className="mt-1 text-2xl font-black text-slate-900">Postulación para Repartidores</h1>
         <p className="mt-1 text-xs text-slate-500">
-          Completa tus datos para evaluación manual. Hasta ser aprobado no recibirás pedidos.
+          Completa tus datos y sube o toma las fotos directamente con tu cámara. La aprobación es manual.
         </p>
 
-        <form
-          className="mt-5 space-y-3.5"
-          onSubmit={(e) => {
-            e.preventDefault();
-            submitMut.mutate();
-          }}
-        >
-          <ErrorNote error={submitMut.error} />
+        <form className="mt-5 space-y-4" onSubmit={handleSubmit}>
+          <ErrorNote error={validationErr || submitMut.error} />
 
           <Field label="Nombre completo">
             <input
@@ -126,9 +323,9 @@ export default function CourierApplyPage() {
             </div>
           </Field>
 
-          <Field label="Zonas donde operas en La Paz">
+          <Field label="Zonas y rutas donde operas">
             <div className="flex flex-wrap gap-1.5">
-              {ZONES.map((z) => (
+              {PRESET_ZONES.map((z) => (
                 <button
                   type="button"
                   key={z}
@@ -140,38 +337,69 @@ export default function CourierApplyPage() {
                   {z}
                 </button>
               ))}
+              {customSelected.map((z) => (
+                <button
+                  type="button"
+                  key={z}
+                  onClick={() => toggleZone(z)}
+                  className="rounded-full bg-cyan-600 px-3 py-1 text-xs font-semibold text-white"
+                  title="Toca para quitar"
+                >
+                  {z} ×
+                </button>
+              ))}
+            </div>
+            <div className="mt-2.5 flex gap-2">
+              <input
+                type="text"
+                placeholder="Otras rutas o zonas (ej. Villa Fátima, Cota Cota, El Alto)"
+                value={customZoneInput}
+                onChange={(e) => setCustomZoneInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    addCustomZones();
+                  }
+                }}
+                className="flex-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs"
+              />
+              <button
+                type="button"
+                onClick={addCustomZones}
+                className="rounded-xl bg-cyan-500 px-3 py-1.5 text-xs font-bold text-brand-900 hover:bg-cyan-400"
+              >
+                + Agregar
+              </button>
             </div>
           </Field>
 
-          <Field label="Foto de Carnet (CI) — enlace o referencia de archivo">
-            <input
-              required
-              placeholder="Ej. foto-ci.jpg o enlace de Drive"
-              value={ciRef}
-              onChange={(e) => setCiRef(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </Field>
+          <PhotoPicker
+            label="1. Carnet de Identidad — Anverso (frente)"
+            hint="Asegúrate de que se lea tu nombre y foto con claridad."
+            value={ciFront}
+            onChange={setCiFront}
+          />
 
-          <Field label="Foto de certificado de antecedentes penales (REJAP)">
-            <input
-              required
-              placeholder="Ej. foto-rejap.jpg o enlace de Drive"
-              value={rejapRef}
-              onChange={(e) => setRejapRef(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </Field>
+          <PhotoPicker
+            label="2. Carnet de Identidad — Reverso (atrás)"
+            hint="Foto clara de la parte trasera de tu carnet."
+            value={ciBack}
+            onChange={setCiBack}
+          />
 
-          <Field label="Foto del vehículo (moto / bici / scooter)">
-            <input
-              required
-              placeholder="Ej. foto-vehiculo.jpg o enlace de Drive"
-              value={vehicleRef}
-              onChange={(e) => setVehicleRef(e.target.value)}
-              className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm"
-            />
-          </Field>
+          <PhotoPicker
+            label="3. Certificado de Antecedentes Penales (REJAP)"
+            hint="Foto legible o imagen descargada del certificado."
+            value={rejapPhoto}
+            onChange={setRejapPhoto}
+          />
+
+          <PhotoPicker
+            label="4. Foto de tu vehículo (moto, bici o scooter)"
+            hint="Foto donde se vea claramente el vehículo con el que trabajarás."
+            value={vehiclePhoto}
+            onChange={setVehiclePhoto}
+          />
 
           <label className="flex items-start gap-2 rounded-xl bg-amber-50 p-3 text-xs text-amber-950">
             <input
@@ -192,7 +420,7 @@ export default function CourierApplyPage() {
             disabled={submitMut.isPending}
             className="w-full rounded-xl bg-brand-900 py-2.5 text-sm font-bold text-white hover:bg-brand-700 disabled:opacity-50"
           >
-            {submitMut.isPending ? "Enviando postulación…" : "Enviar postulación"}
+            {submitMut.isPending ? "Enviando postulación y fotos…" : "Enviar postulación"}
           </button>
         </form>
       </div>

@@ -67,13 +67,13 @@ class Courier(Base):
 
 
 class CourierDocument(Base):
-    """Documentos de verificación del repartidor: carnet (CI), REJAP y foto de vehículo."""
+    """Documentos de verificación del repartidor: CI (anverso/reverso), REJAP y foto de vehículo."""
 
     __tablename__ = "courier_documents"
     id: Mapped[int] = mapped_column(primary_key=True)
     courier_id: Mapped[int] = mapped_column(ForeignKey("couriers.id"), index=True)
-    doc_type: Mapped[str] = mapped_column(String(24))  # ci | rejap | vehiculo
-    media_ref: Mapped[str] = mapped_column(String(300))  # WhatsApp media_id o URL interna
+    doc_type: Mapped[str] = mapped_column(String(24))  # ci | ci_anverso | ci_reverso | rejap | vehiculo
+    media_ref: Mapped[str] = mapped_column(Text)  # WhatsApp media_id, URL o data:image/jpeg;base64,...
     verified: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     courier: Mapped[Courier] = relationship(back_populates="documents")

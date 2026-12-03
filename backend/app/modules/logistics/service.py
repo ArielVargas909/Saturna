@@ -116,6 +116,8 @@ def register_courier(
     zones: list[str] | None = None,
     accepted_liability: bool = False,
     ci_media_ref: str = "",
+    ci_front_media_ref: str = "",
+    ci_back_media_ref: str = "",
     rejap_media_ref: str = "",
     vehicle_media_ref: str = "",
 ) -> Courier:
@@ -148,6 +150,8 @@ def register_courier(
 
     for doc_type, ref in (
         ("ci", ci_media_ref),
+        ("ci_anverso", ci_front_media_ref),
+        ("ci_reverso", ci_back_media_ref),
         ("rejap", rejap_media_ref),
         ("vehiculo", vehicle_media_ref),
     ):
@@ -165,8 +169,8 @@ def attach_courier_document(db: Session, courier_phone: str, doc_type: str, medi
     courier = db.scalar(select(Courier).where(Courier.phone == norm))
     if courier is None:
         raise HTTPException(404, "Repartidor no encontrado")
-    if doc_type not in ("ci", "rejap", "vehiculo"):
-        raise HTTPException(422, "Tipo de documento inválido (ci, rejap, vehiculo)")
+    if doc_type not in ("ci", "ci_anverso", "ci_reverso", "rejap", "vehiculo"):
+        raise HTTPException(422, "Tipo de documento inválido (ci, ci_anverso, ci_reverso, rejap, vehiculo)")
     doc = CourierDocument(courier_id=courier.id, doc_type=doc_type, media_ref=media_ref.strip())
     db.add(doc)
     db.commit()

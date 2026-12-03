@@ -16,6 +16,7 @@ export default function SuperAdminPage() {
   const [period, setPeriod] = useState<ReportPeriod>("diario");
   const [assignSel, setAssignSel] = useState<Record<string, number>>({});
   const [demoSteps, setDemoSteps] = useState<string[] | null>(null);
+  const [previewDoc, setPreviewDoc] = useState<{ title: string; src: string } | null>(null);
   const [partnerForm, setPartnerForm] = useState({
     name: "",
     zone: "Centro",
@@ -538,34 +539,87 @@ export default function SuperAdminPage() {
         {tab === "couriers" && (
           <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4">
             <h2 className="text-base font-bold">Repartidores ({data.couriers.length})</h2>
+            {previewDoc && (
+              <div
+                onClick={() => setPreviewDoc(null)}
+                className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4"
+              >
+                <div
+                  onClick={(e) => e.stopPropagation()}
+                  className="max-h-[90vh] max-w-2xl overflow-auto rounded-2xl bg-white p-4 shadow-2xl"
+                >
+                  <div className="mb-2 flex items-center justify-between gap-4">
+                    <strong className="text-sm text-slate-900">{previewDoc.title}</strong>
+                    <button
+                      onClick={() => setPreviewDoc(null)}
+                      className="rounded-lg bg-slate-100 px-2.5 py-1 text-xs font-bold text-slate-700"
+                    >
+                      Cerrar ×
+                    </button>
+                  </div>
+                  <img src={previewDoc.src} alt={previewDoc.title} className="max-h-[75vh] w-auto rounded-xl" />
+                </div>
+              </div>
+            )}
             {data.couriers.map((c) => (
-              <div key={c.id} className="flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs">
-                <div>
-                  <p className="font-bold text-slate-900">
-                    {c.name} · {c.status} · ★ {c.avg_rating.toFixed(1)} ({c.rating_count})
-                  </p>
-                  <p className="text-slate-500">
-                    Tel: {c.phone} · {c.vehicle_type} · Zonas: {c.zones.join(", ")} · Docs: {c.documents.length}
-                  </p>
+              <div key={c.id} className="space-y-2 rounded-xl border p-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <p className="font-bold text-slate-900">
+                      {c.name} · {c.status} · ★ {c.avg_rating.toFixed(1)} ({c.rating_count})
+                    </p>
+                    <p className="text-slate-500">
+                      Tel: {c.phone} · {c.vehicle_type} · Zonas: {c.zones.join(", ")} · Docs: {c.documents.length}
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    {c.status !== "activo" && (
+                      <button
+                        onClick={() => courierMut.mutate({ id: c.id, status: "activo", unblock: true })}
+                        className="rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white"
+                      >
+                        Aprobar
+                      </button>
+                    )}
+                    {c.status !== "suspendido" && (
+                      <button
+                        onClick={() => courierMut.mutate({ id: c.id, status: "suspendido" })}
+                        className="rounded-lg bg-rose-100 px-3 py-1 font-bold text-rose-700"
+                      >
+                        Suspender
+                      </button>
+                    )}
+                  </div>
                 </div>
-                <div className="flex gap-2">
-                  {c.status !== "activo" && (
-                    <button
-                      onClick={() => courierMut.mutate({ id: c.id, status: "activo", unblock: true })}
-                      className="rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white"
-                    >
-                      Aprobar
-                    </button>
-                  )}
-                  {c.status !== "suspendido" && (
-                    <button
-                      onClick={() => courierMut.mutate({ id: c.id, status: "suspendido" })}
-                      className="rounded-lg bg-rose-100 px-3 py-1 font-bold text-rose-700"
-                    >
-                      Suspender
-                    </button>
-                  )}
-                </div>
+                {c.documents.length > 0 && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {c.documents.map((doc) =>
+                      doc.media_ref.startsWith("data:image/") ? (
+                        <button
+                          key={doc.id}
+                          type="button"
+                          onClick={() =>
+                            setPreviewDoc({ title: `${c.name} — ${doc.doc_type.replace("_", " ").toUpperCase()}`, src: doc.media_ref })
+                          }
+                          className="group flex flex-col items-center rounded-lg border border-slate-200 bg-slate-50 p-1 hover:border-cyan-500"
+                        >
+                          <img
+                            src={doc.media_ref}
+                            alt={doc.doc_type}
+                            className="h-14 w-20 rounded object-cover"
+                          />
+                          <span className="mt-1 text-[10px] font-bold uppercase text-slate-600 group-hover:text-cyan-700">
+                            {doc.doc_type.replace("_", " ")}
+                          </span>
+                        </button>
+                      ) : (
+                        <span key={doc.id} className="rounded bg-slate-100 px-2 py-1 text-[11px] text-slate-600">
+                          {doc.doc_type.replace("_", " ").toUpperCase()}: {doc.media_ref.slice(0, 28)}
+                        </span>
+                      ),
+                    )}
+                  </div>
+                )}
               </div>
             ))}
           </section>

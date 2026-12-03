@@ -79,9 +79,11 @@ class CourierRegisterIn(BaseModel):
     vehicle_type: Literal["moto", "bici", "scooter"] = "moto"
     zones: list[str] = Field(default_factory=lambda: ["Centro"])
     accepted_liability: bool = False
-    ci_media_ref: str = Field(default="", max_length=300)
-    rejap_media_ref: str = Field(default="", max_length=300)
-    vehicle_media_ref: str = Field(default="", max_length=300)
+    ci_media_ref: str = Field(default="", max_length=500000)
+    ci_front_media_ref: str = Field(default="", max_length=500000)
+    ci_back_media_ref: str = Field(default="", max_length=500000)
+    rejap_media_ref: str = Field(default="", max_length=500000)
+    vehicle_media_ref: str = Field(default="", max_length=500000)
 
 
 class CourierStatusPatch(BaseModel):

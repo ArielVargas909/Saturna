@@ -133,15 +133,23 @@ def test_acceptance_3_courier_registration_sends_form_only_never_creates_db_row(
             "name": "Mario Apaza",
             "ci_number": "8372615 LP",
             "vehicle_type": "scooter",
-            "zones": ["Centro", "Sopocachi"],
+            "zones": ["Centro", "Sopocachi", "Villa Fátima", "Cota Cota"],
             "accepted_liability": True,
-            "ci_media_ref": "ci-mario.jpg",
-            "rejap_media_ref": "rejap-mario.jpg",
-            "vehicle_media_ref": "scooter-mario.jpg",
+            "ci_front_media_ref": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/front",
+            "ci_back_media_ref": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/back",
+            "rejap_media_ref": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/rejap",
+            "vehicle_media_ref": "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/scooter",
         },
     )
     assert form_submit.status_code == 201, form_submit.text
     assert form_submit.json()["status"] == "pendiente_verificacion"
+    assert "Villa Fátima" in form_submit.json()["zones"]
+    assert {d["doc_type"] for d in form_submit.json()["documents"]} == {
+        "ci_anverso",
+        "ci_reverso",
+        "rejap",
+        "vehiculo",
+    }
 
     # Si vuelve a escribir mientras está en revisión -> avisa sin reenviar link ni duplicar
     with SessionLocal() as db:
