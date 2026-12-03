@@ -413,6 +413,7 @@ def test_whatsapp_agent_logistics_conversations_and_courier_photo(client, monkey
     monkeypatch.setattr(s, "gemini_api_key", "")
     monkeypatch.setattr(s, "whatsapp_token", "")
     monkeypatch.setattr(s, "whatsapp_phone_id", "")
+    monkeypatch.setattr(s, "state_machine_enabled", False)
 
     rc = client.post(
         "/logistics/couriers/register",

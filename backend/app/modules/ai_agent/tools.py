@@ -14,7 +14,7 @@ from app.core.plans import plan_of
 from app.core.text import title_name
 from app.core.timeutil import parse_pickup_datetime_utc, to_local, today_start_utc, utcnow
 from app.models import Package, Tenant
-from app.modules.ai_agent import logistics_tools
+from app.modules.ai_agent import logistics_tools, state_machine
 from app.modules.analytics import service as analytics
 from app.modules.packages import service as pkgs
 from app.modules.qr import service as qr
@@ -31,6 +31,8 @@ class Ctx:
     outbox: list[dict] = field(default_factory=list)
     last_package_id: int | None = None
     last_package_code: str = ""
+    chat_id: str = ""
+    flow_prompt_note: str = ""
 
 
 def _fmt(dt) -> str:
@@ -428,5 +430,15 @@ def execute(ctx: Ctx, name: str, args: dict) -> dict:
             if k not in param_names:
                 continue
             clean[k] = v[:240] if isinstance(v, str) else v
-        return fn(ctx, **clean)
+        out = fn(ctx, **clean)
+        if ctx.chat_id and isinstance(out, dict):
+            state_machine.sync_state_after_tool(
+                ctx.db,
+                chat_id=ctx.chat_id,
+                phone=ctx.phone,
+                tool_name=name,
+                tool_args=clean,
+                tool_result=out,
+            )
+        return out
     return {"error": "Herramienta no disponible."}

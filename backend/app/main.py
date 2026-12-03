@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import get_settings
 from app.db.base import Base
 from app.db.session import engine
+from app.modules.ai_agent import session_models as ai_session_models  # noqa: F401
 from app.modules.ai_agent.router import router as agent_router
 from app.modules.analytics.router import router as analytics_router
 from app.modules.auth.router import router as auth_router

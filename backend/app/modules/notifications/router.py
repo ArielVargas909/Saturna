@@ -123,8 +123,9 @@ def process_incoming(payload: dict) -> None:
                 if not text:
                     continue
                 try:
+                    chat_id = str(msg.get("group_id") or (msg.get("context") or {}).get("group_id") or phone)
                     with SessionLocal() as db:
-                        result = agent.handle_message(db, phone, text)
+                        result = agent.handle_message(db, phone, text, chat_id=chat_id)
                     fallback_params = result.get("fallback_params")
                     fallback_tpl = s.whatsapp_template_arrival if fallback_params else None
                     text_res = whatsapp.send_text(

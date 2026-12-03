@@ -16,6 +16,7 @@ const ScannerPage = lazy(() => import("../features/scanner/ScannerPage"));
 const PartnerOpsPage = lazy(() => import("../features/partnerOps/PartnerOpsPage"));
 const SuperAdminPage = lazy(() => import("../features/superadmin/SuperAdminPage"));
 const CourierPortalPage = lazy(() => import("../features/courierPortal/CourierPortalPage"));
+const CourierApplyPage = lazy(() => import("../features/courierPortal/CourierApplyPage"));
 
 function TenantRoutes() {
   const { user, loading } = useAuth();
@@ -45,6 +46,7 @@ export default function App() {
       <Routes>
         <Route path="/superadmin" element={<SuperAdminPage />} />
         <Route path="/courier" element={<CourierPortalPage />} />
+        <Route path="/postular-repartidor" element={<CourierApplyPage />} />
         <Route path="/*" element={<TenantRoutes />} />
       </Routes>
     </Suspense>

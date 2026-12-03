@@ -2,7 +2,8 @@
 Sirve para desarrollo/demo sin API key y como respaldo si el LLM falla."""
 import re
 
-from app.modules.ai_agent import logistics_tools, tools
+from app.core.config import get_settings
+from app.modules.ai_agent import logistics_tools, state_machine, tools
 
 CODE = re.compile(r"SAT-[A-Z0-9]{6}", re.I)
 SCHEDULE_HINT = re.compile(
@@ -47,7 +48,10 @@ def _code_from_history(history: list[dict] | None) -> str:
 
 
 def respond(ctx: tools.Ctx, text: str, history: list[dict] | None = None) -> tuple[str, list[str]]:
-    if ctx.role in ("courier", "seller") or logistics_tools.LOGISTICS_INTENT_RE.search(text or ""):
+    has_flow = False
+    if get_settings().state_machine_enabled and ctx.chat_id:
+        has_flow = state_machine.get_active_flow(ctx.db, ctx.chat_id)[0] is not None
+    if ctx.role in ("courier", "seller") or has_flow or logistics_tools.LOGISTICS_INTENT_RE.search(text or ""):
         res = logistics_tools.respond_offline_logistics(ctx, text)
         if res is not None:
             return res
@@ -168,6 +172,6 @@ def respond(ctx: tools.Ctx, text: str, history: list[dict] | None = None) -> tup
         ), used
 
     r = call("listar_mis_paquetes")
-    if not r["paquetes"]:
+    if not r.get("paquetes"):
         return "No encuentro paquetes pendientes asociados a tu número.", used
     return "Tus paquetes:\n" + _lines(r["paquetes"]) + "\nEscribe “QR” + el código para retirarlo.", used

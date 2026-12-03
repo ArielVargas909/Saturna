@@ -45,6 +45,14 @@ class Settings(BaseSettings):
     feature_partner_ops_panel: bool = True
     feature_courier_portal: bool = True
     feature_qr_events: bool = True
+    # Correcciones conversacionales (sesión aislada, máquina de estados y formulario de repartidor)
+    session_isolation_enabled: bool = True
+    state_machine_enabled: bool = True
+    courier_form_enabled: bool = True
+    session_ttl_hours: float = 24.0
+    session_max_messages: int = 50
+    state_pause_hours: float = 2.0
+    courier_form_url: str = "https://saturna-app.onrender.com/#/postular-repartidor"
     superadmin_jwt_secret: str = Field(default="", validation_alias="SUPERADMIN_JWT_SECRET")
     # Referencia interna de tipo de cambio (Bs/USD); nunca se muestra al usuario final
     internal_usd_bob_rate: float = 12.10

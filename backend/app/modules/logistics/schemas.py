@@ -75,7 +75,8 @@ class DeliveryCreateIn(DeliveryQuoteIn):
 class CourierRegisterIn(BaseModel):
     phone: str = Field(min_length=7, max_length=25)
     name: str = Field(min_length=2, max_length=120)
-    vehicle_type: Literal["moto", "bici"] = "moto"
+    ci_number: str = Field(default="", max_length=40)
+    vehicle_type: Literal["moto", "bici", "scooter"] = "moto"
     zones: list[str] = Field(default_factory=lambda: ["Centro"])
     accepted_liability: bool = False
     ci_media_ref: str = Field(default="", max_length=300)

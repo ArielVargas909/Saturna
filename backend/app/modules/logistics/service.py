@@ -111,6 +111,7 @@ def register_courier(
     *,
     phone: str,
     name: str,
+    ci_number: str = "",
     vehicle_type: str = "moto",
     zones: list[str] | None = None,
     accepted_liability: bool = False,
@@ -119,10 +120,12 @@ def register_courier(
     vehicle_media_ref: str = "",
 ) -> Courier:
     norm = _clean_phone(phone)
-    vtype = "bici" if (vehicle_type or "").lower() in ("bici", "bicicleta") else "moto"
+    raw_v = (vehicle_type or "").lower()
+    vtype = "bici" if raw_v in ("bici", "bicicleta") else ("scooter" if raw_v == "scooter" else "moto")
     clean_zones = [z.strip() for z in (zones or ["Centro"]) if z and z.strip()] or ["Centro"]
     courier = db.scalar(select(Courier).where(Courier.phone == norm))
     if courier is None:
+        note = f"CI: {ci_number.strip()}" if ci_number.strip() else ""
         courier = Courier(
             phone=norm,
             name=name.strip(),
@@ -130,6 +133,7 @@ def register_courier(
             zones=clean_zones,
             status="pendiente_verificacion",
             accepted_liability=bool(accepted_liability),
+            notes=note,
         )
         db.add(courier)
         db.flush()
@@ -139,6 +143,8 @@ def register_courier(
         courier.zones = clean_zones
         if accepted_liability:
             courier.accepted_liability = True
+        if ci_number.strip() and f"CI: {ci_number.strip()}" not in courier.notes:
+            courier.notes = (f"{courier.notes} | CI: {ci_number.strip()}".strip(" |"))[:300]
 
     for doc_type, ref in (
         ("ci", ci_media_ref),

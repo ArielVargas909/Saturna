@@ -23,9 +23,9 @@ Reglas:
 """
 
 
-def _system_prompt(role: str = "buyer") -> str:
+def _system_prompt(role: str = "buyer", flow_note: str = "") -> str:
     now_bo = to_local(utcnow()).strftime("%Y-%m-%d %H:%M")
-    return f"{SYSTEM}{logistics_tools.logistics_prompt_addon(role)}\nFecha y hora actual en Bolivia (UTC-4): {now_bo}."
+    return f"{SYSTEM}{logistics_tools.logistics_prompt_addon(role)}{flow_note}\nFecha y hora actual en Bolivia (UTC-4): {now_bo}."
 
 
 def _is_gemini(api_key: str, model: str) -> bool:
@@ -72,7 +72,7 @@ def _run_gemini(
             url,
             params={"key": api_key},
             json={
-                "systemInstruction": {"parts": [{"text": _system_prompt(ctx.role)}]},
+                "systemInstruction": {"parts": [{"text": _system_prompt(ctx.role, ctx.flow_prompt_note)}]},
                 "contents": contents,
                 "tools": [{"functionDeclarations": declarations}],
                 "generationConfig": {"maxOutputTokens": 500},
@@ -129,7 +129,7 @@ def _run_anthropic(
             json={
                 "model": model,
                 "max_tokens": 500,
-                "system": _system_prompt(ctx.role),
+                "system": _system_prompt(ctx.role, ctx.flow_prompt_note),
                 "tools": tools.tool_schemas(ctx.role),
                 "messages": messages,
             },

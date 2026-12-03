@@ -7,7 +7,7 @@ from app.core.config import get_settings
 from app.core.phone import normalize_phone
 from app.core.text import title_name
 from app.models import AIConversation, Package, Tenant, User
-from app.modules.ai_agent import llm, logistics_tools, offline, tools
+from app.modules.ai_agent import llm, logistics_tools, offline, session_store, state_machine, tools
 from app.modules.logistics.models import Courier, Seller
 from app.modules.tenants import service as tenants
 
@@ -22,8 +22,10 @@ def resolve_context(
     phone: str,
     tenant_scope: int | None,
     text: str = "",
+    *,
+    active_flow=None,
 ) -> tuple[tools.Ctx, Tenant | None]:
-    """Identifica quién escribe: personal de una paquetería o comprador (por su teléfono y código)."""
+    """Identifica quién escribe: personal de una paquetería, repartidor, vendedor o comprador."""
     user = db.scalar(select(User).where(User.phone == phone, User.active.is_(True)))
     if user and (tenant_scope is None or user.tenant_id == tenant_scope):
         ctx = tools.Ctx(db=db, phone=phone, role=user.role, tenant_id=user.tenant_id, user_id=user.id)
@@ -58,7 +60,9 @@ def resolve_context(
 
     if tid is None and logistics_tools.any_logistics_enabled():
         seller = db.scalar(select(Seller).where(Seller.phone == phone))
-        if seller is not None or logistics_tools.LOGISTICS_INTENT_RE.search(text or ""):
+        has_active_flow = active_flow is not None
+        wants_logistics = bool(logistics_tools.LOGISTICS_INTENT_RE.search(text or ""))
+        if seller is not None or has_active_flow or wants_logistics:
             default_t = (
                 db.get(Tenant, tenant_scope)
                 if tenant_scope
@@ -68,7 +72,8 @@ def resolve_context(
                     else db.scalar(select(Tenant).where(Tenant.status == "active").order_by(Tenant.id))
                 )
             )
-            ctx = tools.Ctx(db=db, phone=phone, role="seller", tenant_scope=default_t.id if default_t else None)
+            role = "buyer" if (active_flow is not None and active_flow.flow_type == "entrega") else "seller"
+            ctx = tools.Ctx(db=db, phone=phone, role=role, tenant_scope=default_t.id if default_t else None)
             return ctx, default_t
 
     effective_scope = tenant_scope or tid
@@ -108,7 +113,14 @@ def _fallback_params(db: Session, ctx: tools.Ctx, tenant: Tenant) -> list[str] |
     return [title_name(pkg.buyer_name) or "Cliente", pkg.code, tenant.name]
 
 
-def handle_message(db: Session, raw_phone: str, text: str, tenant_scope: int | None = None) -> dict:
+def handle_message(
+    db: Session,
+    raw_phone: str,
+    text: str,
+    tenant_scope: int | None = None,
+    *,
+    chat_id: str | None = None,
+) -> dict:
     try:
         phone = normalize_phone(raw_phone)
     except ValueError:
@@ -124,7 +136,53 @@ def handle_message(db: Session, raw_phone: str, text: str, tenant_scope: int | N
             "limit_reached": False,
         }
 
-    ctx, tenant = resolve_context(db, phone, tenant_scope, text)
+    s = get_settings()
+    session_id = session_store.resolve_session_id(phone, chat_id)
+
+    # Falla 1: si está habilitado el formulario de repartidor, el bot SIEMPRE guía al formulario sin dar de alta
+    if s.courier_form_enabled and s.feature_couriers and logistics_tools.COURIER_APPLY_RE.search(text or ""):
+        form_reply = logistics_tools.courier_application_reply(db, phone)
+        if s.session_isolation_enabled:
+            session_store.append_turn(db, session_id, phone, text, form_reply)
+        default_t = (
+            db.get(Tenant, tenant_scope)
+            if tenant_scope
+            else db.scalar(select(Tenant).where(Tenant.status == "active").order_by(Tenant.id))
+        )
+        db.add(
+            AIConversation(
+                tenant_id=default_t.id if default_t else None,
+                phone=phone,
+                role="seller",
+                user_message=text,
+                reply=form_reply,
+                tools_used=[],
+            )
+        )
+        db.commit()
+        return {
+            "reply": form_reply,
+            "outbox": [],
+            "role": "seller",
+            "tools": [],
+            "mode": "offline",
+            "tenant_id": default_t.id if default_t else None,
+            "package_id": None,
+            "fallback_params": None,
+            "limit_reached": False,
+            "session_id": session_id,
+        }
+
+    active_flow = None
+    just_paused = False
+    if s.state_machine_enabled:
+        active_flow, just_paused = state_machine.get_active_flow(db, session_id)
+
+    ctx, tenant = resolve_context(db, phone, tenant_scope, text, active_flow=active_flow)
+    ctx.chat_id = session_id
+    if s.state_machine_enabled and active_flow is not None:
+        ctx.flow_prompt_note = state_machine.describe_state_for_prompt(active_flow, just_paused=just_paused)
+
     if tenant is None:
         return {
             "reply": NO_PKG_MSG,
@@ -136,6 +194,7 @@ def handle_message(db: Session, raw_phone: str, text: str, tenant_scope: int | N
             "package_id": None,
             "fallback_params": None,
             "limit_reached": False,
+            "session_id": session_id,
         }
 
     if tenants.limit_reached(db, tenant, "ai_queries"):
@@ -160,13 +219,19 @@ def handle_message(db: Session, raw_phone: str, text: str, tenant_scope: int | N
             "package_id": None,
             "fallback_params": _fallback_params(db, ctx, tenant),
             "limit_reached": True,
+            "session_id": session_id,
         }
 
-    history = _recent_history(db, tenant.id, phone)
+    if s.session_isolation_enabled:
+        history, _expired = session_store.load_history(db, session_id)
+    else:
+        history = _recent_history(db, tenant.id, phone)
+
+    flow_before_ts = active_flow.updated_at if (active_flow and active_flow.status == "activo") else None
     used: list[str] = []
     mode = "offline"
     try:
-        if get_settings().active_llm_api_key:
+        if s.active_llm_api_key:
             reply, used = llm.run(ctx, text, history=history)
             mode = "llm"
         else:
@@ -178,6 +243,18 @@ def handle_message(db: Session, raw_phone: str, text: str, tenant_scope: int | N
         mode = "offline"
 
     reply = reply or "No pude entender tu consulta. ¿Me envías el código de tu paquete (SAT-XXXXXX)?"
+
+    # Si había un flujo activo y este turno fue fuera de tema (el estado no cambió), recuerda el paso pendiente
+    if s.state_machine_enabled and active_flow is not None and flow_before_ts is not None and not just_paused:
+        db.refresh(active_flow)
+        if active_flow.status == "activo" and active_flow.updated_at == flow_before_ts:
+            reminder = state_machine.reminder_suffix(active_flow)
+            if "seguimos con tu" not in reply.lower():
+                reply = f"{reply}{reminder}"
+
+    if s.session_isolation_enabled:
+        session_store.append_turn(db, session_id, phone, text, reply)
+
     tenants.increment(db, tenant.id, "ai_queries")
     db.add(
         AIConversation(
@@ -200,4 +277,5 @@ def handle_message(db: Session, raw_phone: str, text: str, tenant_scope: int | N
         "package_id": ctx.last_package_id,
         "fallback_params": _fallback_params(db, ctx, tenant),
         "limit_reached": False,
+        "session_id": session_id,
     }

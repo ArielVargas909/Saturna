@@ -14,15 +14,25 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
 from app.core.timeutil import to_local
+from app.modules.ai_agent import state_machine
 from app.modules.logistics import intake_qr, pricing, qr_delivery
 from app.modules.logistics import partners as partners_svc
 from app.modules.logistics import service as log_svc
 from app.modules.logistics.models import Courier, Delivery, DeliveryRequest, Pickup, PickupRequest
 
+COURIER_APPLY_RE = re.compile(
+    r"(quiero ser (?:repartidor|deliver[iy]|courier|motorizado)|"
+    r"ser (?:repartidor|deliver[iy]|courier)|"
+    r"postul\w*.*(?:repartidor|deliver[iy])|"
+    r"trabajar.*(?:repartidor|deliver[iy])|"
+    r"registrarme como (?:repartidor|deliver[iy]))",
+    re.I,
+)
 LOGISTICS_INTENT_RE = re.compile(
     r"(recojo a domicilio|solicitar recojo|cotizar recojo|soy vendedor|registrarme como vendedor|"
-    r"quiero ser repartidor|soy repartidor|registrarme como repartidor|"
-    r"entrega a domicilio|env[ií]o a domicilio|manden a mi casa|lleven a mi casa|delivery|"
+    r"quiero enviar|mandar (?:un |unos |\d+ )?paquete|enviar (?:un |unos |\d+ )?paquete|"
+    r"quiero ser (?:repartidor|deliver[iy])|soy repartidor|registrarme como repartidor|deliver[iy]|"
+    r"entrega a domicilio|env[ií]o a domicilio|manden a mi casa|lleven a mi casa|que me lo traigan|"
     r"paqueter[ií]a aliada|recomienda.*paqueter|correos de bolivia|"
     r"cu[aá]nto gana la plataforma|cu[aá]nto es de paqueter[ií]a|comisi[oó]n|"
     r"\bREC-[A-Z0-9]{6}\b|\bENT-[A-Z0-9]{6}\b|pin de respaldo|calificar repartidor)",
@@ -84,23 +94,57 @@ def any_logistics_enabled() -> bool:
     )
 
 
+def courier_application_reply(db, phone: str) -> str:
+    """Falla 1: guía al postulante al formulario configurable sin crear registros en base de datos."""
+    s = get_settings()
+    existing = db.scalar(select(Courier).where(Courier.phone == phone))
+    if existing is not None:
+        if existing.status == "pendiente_verificacion":
+            return "Tu postulación está en revisión, te avisamos cuando esté aprobada."
+        if existing.status == "activo":
+            return "Ya estás aprobado y activo como repartidor en Saturna. Escríbeme si quieres ver tus pedidos asignados."
+        return "Tu cuenta de repartidor se encuentra suspendida temporalmente. Contacta a soporte para revisión."
+    return (
+        f"¡Gracias por tu interés! Para postularte como repartidor, llena este formulario: {s.courier_form_url}. "
+        "Ahí nos cuentas tus datos y subes tu carnet, tu certificado de antecedentes y la foto de tu vehículo. "
+        "Cuando lo envíes, quedas en revisión y te avisamos por aquí si eres aprobado."
+    )
+
+
 def cotizar_recojo(
     ctx,
-    tipo_vendedor: str = "domicilio_particular",
-    zona: str = "Centro",
+    tipo_vendedor: str = "",
+    zona: str = "",
     km_adicionales: float = 0.0,
-    peso_kg: float = 1.0,
+    peso_kg: float | None = None,
     voluminoso: bool = False,
     num_articulos: int = 1,
     ventana_restringida: bool = False,
     tarifa_paqueteria_bs: float = 0.0,
     entrega_opcional_bs: float = 0.0,
 ) -> dict:
-    if not get_settings().feature_first_mile_pickup:
+    s = get_settings()
+    if not s.feature_first_mile_pickup:
         return {"error": "El servicio de recojo a domicilio no está habilitado por ahora."}
+    if s.state_machine_enabled:
+        if not (zona or "").strip():
+            return {
+                "error": "Me falta tu zona o dirección de recojo en La Paz para cotizarte.",
+                "campo_faltante": "zona",
+            }
+        if peso_kg is None or _to_float(peso_kg, 0.0) <= 0:
+            return {
+                "error": "Me falta el peso del paquete para cotizarte, ¿cuánto pesa más o menos (en kilos)?",
+                "campo_faltante": "peso_kg",
+            }
+        if not (tipo_vendedor or "").strip():
+            return {
+                "error": "Me falta saber si recogemos en local comercial o domicilio particular para cotizarte.",
+                "campo_faltante": "tipo_vendedor",
+            }
     q = pricing.quote_pickup(
-        seller_type=tipo_vendedor,
-        zone=zona,
+        seller_type=tipo_vendedor or "domicilio_particular",
+        zone=zona or "Centro",
         extra_km=_to_float(km_adicionales, 0.0),
         weight_kg=_to_float(peso_kg, 1.0),
         oversized=_to_bool(voluminoso, False),
@@ -124,17 +168,23 @@ def cotizar_recojo(
 def cotizar_entrega(
     ctx,
     vehiculo: str = "moto",
-    zona: str = "Centro",
+    zona: str = "",
     km_adicionales: float = 0.0,
     nocturno: str = "",
     tarifa_paqueteria_bs: float = 0.0,
 ) -> dict:
-    if not get_settings().feature_last_mile_delivery:
+    s = get_settings()
+    if not s.feature_last_mile_delivery:
         return {"error": "El servicio de entrega a domicilio no está habilitado por ahora."}
+    if s.state_machine_enabled and not (zona or "").strip():
+        return {
+            "error": "Me falta tu dirección y zona en La Paz para cotizarte la entrega a domicilio, ¿a dónde te lo llevamos?",
+            "campo_faltante": "zona",
+        }
     is_night = None if str(nocturno).strip() == "" else _to_bool(nocturno)
     q = pricing.quote_delivery(
-        vehicle_type=vehiculo,
-        zone=zona,
+        vehicle_type=vehiculo or "moto",
+        zone=zona or "Centro",
         extra_km=_to_float(km_adicionales, 0.0),
         is_night=is_night,
         center_fee_bs=_to_dec(tarifa_paqueteria_bs),
@@ -887,7 +937,9 @@ def allowed_logistics_tools(role: str) -> list[str]:
         if s.feature_partner_directory:
             out.append("recomendar_paqueteria")
         if s.feature_couriers:
-            out.extend(["calificar_repartidor", "registrar_repartidor"])
+            out.append("calificar_repartidor")
+            if not s.courier_form_enabled:
+                out.append("registrar_repartidor")
         return out
     if role == "buyer":
         if s.feature_last_mile_delivery:
@@ -897,7 +949,9 @@ def allowed_logistics_tools(role: str) -> list[str]:
         if s.feature_partner_directory:
             out.append("recomendar_paqueteria")
         if s.feature_couriers:
-            out.extend(["calificar_repartidor", "registrar_repartidor"])
+            out.append("calificar_repartidor")
+            if not s.courier_form_enabled:
+                out.append("registrar_repartidor")
         return out
     if role == "owner":
         # RBAC: la paquetería aliada solo consulta estado operativo; nunca precios de otras aliadas ni comisiones
@@ -1061,7 +1115,227 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
             used,
         )
 
-    # Cotización de entrega a domicilio (solo muestra el TOTAL)
+    # Falla 1: postulación de repartidor vía formulario configurable (jamás alta automática)
+    if get_settings().courier_form_enabled and COURIER_APPLY_RE.search(text):
+        return courier_application_reply(ctx.db, ctx.phone), used
+
+    # Falla 2 y 3: Máquina de estados persistida por chat_id + validación previa antes de cotizar
+    if get_settings().state_machine_enabled:
+        chat_id = ctx.chat_id or ctx.phone
+        active_flow, just_paused = state_machine.get_active_flow(ctx.db, chat_id)
+
+        if active_flow is not None and (
+            just_paused
+            or (
+                active_flow.status == "pausado"
+                and not state_machine.RESUME_RE.search(text)
+                and not state_machine.RESTART_RE.search(text)
+                and not state_machine.START_PICKUP_RE.search(text)
+                and not state_machine.START_DELIVERY_RE.search(text)
+            )
+        ):
+            return f"¿Seguimos con tu {active_flow.flow_type} pendiente o empezamos algo nuevo?", used
+
+        if active_flow is not None and state_machine.RESTART_RE.search(text):
+            state_machine.upsert_flow(
+                ctx.db,
+                chat_id=chat_id,
+                phone=ctx.phone,
+                flow_type=active_flow.flow_type,
+                state=f"{active_flow.flow_type}_completado",
+                data=active_flow.data or {},
+                status="completado",
+            )
+            return "¡Listo! Empezamos de nuevo. ¿Qué necesitas coordinar hoy?", used
+
+        if active_flow is not None and state_machine.PAUSE_RE.search(text):
+            state_machine.upsert_flow(
+                ctx.db,
+                chat_id=chat_id,
+                phone=ctx.phone,
+                flow_type=active_flow.flow_type,
+                state=active_flow.state,
+                data=active_flow.data or {},
+                status="pausado",
+            )
+            return (
+                f"Sin problema, pausamos tu {active_flow.flow_type}. "
+                "Cuando quieras continuar dime 'sigamos' y retomamos exactamente donde quedamos."
+            ), used
+
+        if active_flow is not None and state_machine.RESUME_RE.search(text):
+            data = dict(active_flow.data or {})
+            state_machine.upsert_flow(
+                ctx.db,
+                chat_id=chat_id,
+                phone=ctx.phone,
+                flow_type=active_flow.flow_type,
+                state=active_flow.state,
+                data=data,
+                status="activo",
+            )
+            if active_flow.flow_type == "recojo":
+                missing = state_machine.missing_pickup_fields(data)
+                if missing:
+                    return f"¡Seguimos con tu recojo! {state_machine.pickup_missing_prompt(missing)}", used
+                tot = data.get("total_cotizado_bs")
+                if tot is not None:
+                    return (
+                        f"¡Seguimos con tu recojo! Estábamos por confirmar los Bs {float(tot):.2f} en total. ¿Lo agendamos?"
+                    ), used
+            else:
+                missing_d = state_machine.missing_delivery_fields(data)
+                if missing_d:
+                    return f"¡Seguimos con tu entrega! {state_machine.delivery_missing_prompt(missing_d)}", used
+                tot = data.get("total_cotizado_bs")
+                if tot is not None:
+                    return (
+                        f"¡Seguimos con tu entrega! Estábamos por confirmar los Bs {float(tot):.2f} en total. ¿La agendamos?"
+                    ), used
+
+        # Si hay flujo activo pero el usuario hace una consulta fuera de tema (ej. horario/ubicación/SAT-...)
+        if active_flow is not None and active_flow.status == "activo" and state_machine.OFF_TOPIC_HINT_RE.search(text):
+            return None
+
+        # Flujo RECOJO (estado explícito + validación de dato faltante antes de cotizar)
+        in_pickup = (
+            state_machine.START_PICKUP_RE.search(text) is not None
+            or (active_flow is not None and active_flow.flow_type == "recojo" and active_flow.status == "activo")
+        )
+        if in_pickup and get_settings().feature_first_mile_pickup:
+            cur_data = dict(active_flow.data or {}) if (active_flow and active_flow.flow_type == "recojo") else {}
+            cur_state = active_flow.state if (active_flow and active_flow.flow_type == "recojo") else "inicio_recojo"
+            if cur_state == "esperando_confirmacion_cotizacion" and state_machine.CONFIRM_RE.search(text):
+                r = call(
+                    "crear_pedido_recojo",
+                    direccion_recojo=cur_data.get("direccion_recojo") or cur_data.get("zona", "Centro"),
+                    zona=cur_data.get("zona", "Centro"),
+                    tipo_vendedor=cur_data.get("tipo_vendedor", "domicilio_particular"),
+                    peso_kg=cur_data.get("peso_kg", 1.0),
+                    num_articulos=cur_data.get("num_articulos", 1),
+                    comprador_nombre=cur_data.get("comprador_nombre", ""),
+                    comprador_telefono=cur_data.get("comprador_telefono", ""),
+                    comprador_zona=cur_data.get("comprador_zona", ""),
+                )
+                if "error" in r:
+                    return r["error"], used
+                cur_data["codigo"] = r["codigo"]
+                state_machine.upsert_flow(
+                    ctx.db,
+                    chat_id=chat_id,
+                    phone=ctx.phone,
+                    flow_type="recojo",
+                    state="recojo_confirmado",
+                    data=cur_data,
+                    status="completado",
+                )
+                return (
+                    f"¡Listo! Confirmamos tu recojo {r['codigo']} por Bs {r['total_bs']:.2f} en total. "
+                    "Enseguida te asignamos repartidor y te avisamos por aquí."
+                ), used
+
+            new_data, _ = state_machine.extract_pickup_fields(text, cur_state, cur_data)
+            missing = state_machine.missing_pickup_fields(new_data)
+            nxt = state_machine.next_pickup_state(new_data)
+            if missing:
+                state_machine.upsert_flow(
+                    ctx.db,
+                    chat_id=chat_id,
+                    phone=ctx.phone,
+                    flow_type="recojo",
+                    state=nxt,
+                    data=new_data,
+                    status="activo",
+                )
+                return state_machine.pickup_missing_prompt(missing), used
+
+            r = call(
+                "cotizar_recojo",
+                tipo_vendedor=new_data["tipo_vendedor"],
+                zona=new_data.get("zona", "Centro"),
+                peso_kg=new_data["peso_kg"],
+                num_articulos=new_data.get("num_articulos", 1),
+            )
+            if "error" in r:
+                return r["error"], used
+            new_data["total_cotizado_bs"] = r["total_bs"]
+            state_machine.upsert_flow(
+                ctx.db,
+                chat_id=chat_id,
+                phone=ctx.phone,
+                flow_type="recojo",
+                state="esperando_confirmacion_cotizacion",
+                data=new_data,
+                status="activo",
+            )
+            return f"Ya pues, el servicio de recojo te sale Bs {r['total_bs']:.2f} en total. ¿Lo agendamos?", used
+
+        # Flujo ENTREGA A DOMICILIO
+        in_delivery = (
+            state_machine.START_DELIVERY_RE.search(text) is not None
+            or (active_flow is not None and active_flow.flow_type == "entrega" and active_flow.status == "activo")
+        )
+        if in_delivery and get_settings().feature_last_mile_delivery:
+            cur_data = dict(active_flow.data or {}) if (active_flow and active_flow.flow_type == "entrega") else {}
+            cur_state = active_flow.state if (active_flow and active_flow.flow_type == "entrega") else "inicio_entrega"
+            if cur_state == "esperando_confirmacion_cotizacion" and state_machine.CONFIRM_RE.search(text):
+                r = call(
+                    "crear_pedido_entrega",
+                    direccion_entrega=cur_data.get("direccion_entrega") or cur_data.get("zona", "Centro"),
+                    zona=cur_data.get("zona", "Centro"),
+                    vehiculo=cur_data.get("vehiculo", "moto"),
+                )
+                if "error" in r:
+                    return r["error"], used
+                cur_data["codigo"] = r["codigo"]
+                state_machine.upsert_flow(
+                    ctx.db,
+                    chat_id=chat_id,
+                    phone=ctx.phone,
+                    flow_type="entrega",
+                    state="entrega_confirmada",
+                    data=cur_data,
+                    status="completado",
+                )
+                return (
+                    f"¡Listo! Confirmamos tu entrega a domicilio {r['codigo']} por Bs {r['total_bs']:.2f} en total. "
+                    "Ten listo tu QR de uso único cuando llegue el repartidor."
+                ), used
+
+            new_data, _ = state_machine.extract_delivery_fields(text, cur_state, cur_data)
+            missing_d = state_machine.missing_delivery_fields(new_data)
+            nxt_d = state_machine.next_delivery_state(new_data)
+            if missing_d:
+                state_machine.upsert_flow(
+                    ctx.db,
+                    chat_id=chat_id,
+                    phone=ctx.phone,
+                    flow_type="entrega",
+                    state=nxt_d,
+                    data=new_data,
+                    status="activo",
+                )
+                return state_machine.delivery_missing_prompt(missing_d), used
+
+            r = call("cotizar_entrega", vehiculo=new_data.get("vehiculo", "moto"), zona=new_data.get("zona", "Centro"))
+            if "error" in r:
+                return r["error"], used
+            new_data["total_cotizado_bs"] = r["total_bs"]
+            state_machine.upsert_flow(
+                ctx.db,
+                chat_id=chat_id,
+                phone=ctx.phone,
+                flow_type="entrega",
+                state="esperando_confirmacion_cotizacion",
+                data=new_data,
+                status="activo",
+            )
+            return (
+                f"Ya pues, la entrega a domicilio en {r['vehiculo']} te sale Bs {r['total_bs']:.2f} en total. "
+                "¿La agendamos?"
+            ), used
+
+    # Cotización de entrega a domicilio (modo legado cuando STATE_MACHINE_ENABLED=false)
     if re.search(r"entrega a domicilio|env[ií]o a domicilio|manden a mi casa|lleven a mi casa|delivery", t):
         veh = "bici" if "bici" in t else "moto"
         r = call("cotizar_entrega", vehiculo=veh, zona="Centro")
@@ -1072,10 +1346,10 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
             "¿Lo agendamos? Si confirmas, pásame tu dirección exacta y zona en La Paz."
         ), used
 
-    # Cotización de recojo a domicilio (solo muestra el TOTAL, sin desglose interno)
+    # Cotización de recojo a domicilio (modo legado cuando STATE_MACHINE_ENABLED=false)
     if re.search(r"recojo a domicilio|cotizar recojo|solicitar recojo|soy vendedor", t):
         stype = "local_comercial" if "local" in t or "tienda" in t else "domicilio_particular"
-        r = call("cotizar_recojo", tipo_vendedor=stype, zona="Centro")
+        r = call("cotizar_recojo", tipo_vendedor=stype, zona="Centro", peso_kg=1.0)
         if "error" in r:
             return r["error"], used
         return (
