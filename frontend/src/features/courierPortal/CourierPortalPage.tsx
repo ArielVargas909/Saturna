@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Scanner } from "@yudiel/react-qr-scanner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { ErrorNote, Field, Loading } from "../../components/ui";
+import { ApiError } from "../../lib/api";
 import { courierPortalApi, courierToken } from "./api";
 
 export default function CourierPortalPage() {
@@ -64,6 +65,21 @@ export default function CourierPortalPage() {
     },
   });
 
+  // Sesión guardada vencida, de un repartidor que ya no existe o de otro número que el del enlace:
+  // se borra y se vuelve a pedir el código, en vez de quedarse en "Sesión de repartidor inválida".
+  const linkTel = (params.get("tel") ?? "").replace(/\D/g, "").slice(-8);
+  const sessionPhone = dashQ.data?.repartidor.phone.replace(/\D/g, "") ?? "";
+  const badSession =
+    (dashQ.error instanceof ApiError && [401, 403].includes(dashQ.error.status)) ||
+    (Boolean(linkTel) && Boolean(sessionPhone) && !sessionPhone.endsWith(linkTel));
+  useEffect(() => {
+    if (!badSession) return;
+    courierToken.clear();
+    qc.removeQueries({ queryKey: ["courier-dashboard"] });
+    setStep("phone");
+    setAuthed(false);
+  }, [badSession, qc]);
+
   if (!authed) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
@@ -121,7 +137,7 @@ export default function CourierPortalPage() {
     );
   }
 
-  if (dashQ.isLoading) return <Loading />;
+  if (dashQ.isLoading || badSession) return <Loading />;
   if (dashQ.isError) return <ErrorNote error={dashQ.error} />;
   const data = dashQ.data!;
 
