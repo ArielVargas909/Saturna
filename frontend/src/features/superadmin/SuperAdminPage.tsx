@@ -4,10 +4,11 @@ import { ErrorNote, Field, Loading } from "../../components/ui";
 import { superAdminApi, superToken, type ReportPeriod } from "./api";
 import SettlementsPanel from "./SettlementsPanel";
 import EconomicsPanel from "./EconomicsPanel";
+import RevenueModelPanel from "./RevenueModelPanel";
 import SellerCreditsPanel from "./SellerCreditsPanel";
 
 type TabKey =
-  "reports" | "viability" | "orders" | "couriers" | "partners" | "qrevents" | "incidents";
+  "money" | "reports" | "viability" | "orders" | "couriers" | "partners" | "qrevents" | "incidents";
 
 export default function SuperAdminPage() {
   const qc = useQueryClient();
@@ -16,7 +17,7 @@ export default function SuperAdminPage() {
   const [password, setPassword] = useState("");
   const [totp, setTotp] = useState("");
   const [loginErr, setLoginErr] = useState<string | null>(null);
-  const [tab, setTab] = useState<TabKey>("reports");
+  const [tab, setTab] = useState<TabKey>("money");
   const [period, setPeriod] = useState<ReportPeriod>("diario");
   const [assignSel, setAssignSel] = useState<Record<string, number>>({});
   const [demoSteps, setDemoSteps] = useState<string[] | null>(null);
@@ -341,6 +342,7 @@ export default function SuperAdminPage() {
         <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
           {(
             [
+              ["money", "💰 Cómo gana Saturna"],
               ["reports", "Informes económicos"],
               ["viability", "Viabilidad económica"],
               ["orders", "Pedidos y despacho"],
@@ -532,6 +534,7 @@ export default function SuperAdminPage() {
         )}
 
         {tab === "viability" && <EconomicsPanel />}
+        {tab === "money" && <RevenueModelPanel />}
 
         {tab === "orders" && (
           <div className="space-y-4">

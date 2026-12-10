@@ -284,3 +284,125 @@ def report_to_pdf(report: dict) -> bytes:
         f"trailer\n<< /Size {len(objects) + 1} /Root 1 0 R >>\nstartxref\n{xref_pos}\n%%EOF\n".encode("ascii")
     )
     return bytes(out)
+
+
+def revenue_model(db: Session, period: str = "mensual") -> dict:
+    """Qué cobra Saturna, quién lo paga, a dónde va el dinero y cuánto entró en el periodo (Super Usuario)."""
+    from app.core.plans import PLANS
+    from app.models import Tenant
+    from app.modules.logistics import pricing
+
+    s = get_settings()
+    prepaid = credits_mod.prepaid_mode()
+    rep = build_economic_report(db, period)
+    r = rep["resumen"]
+    tenants = db.scalars(select(Tenant).where(Tenant.status == "active")).all()
+    subs = {k: sum(1 for t in tenants if t.plan == k) for k in ("basic", "premium")}
+    subs_bs = round(sum(n * float(PLANS[k]["price_bs"]) for k, n in subs.items()), 2)
+
+    packs_txt = ", ".join(f"{p['creditos']} por Bs {p['precio_bs']:.0f}" for p in credits_mod.packs())
+    cobros_saturna = []
+    if prepaid:
+        cobros_saturna.append(
+            {
+                "concepto": "Créditos prepagados (1 crédito = 1 paquete)",
+                "monto": f"Bs {s.credit_price_bs:.2f} por paquete · paquetes: {packs_txt}",
+                "quien_paga": "Vendedor, por adelantado",
+                "como": "Paga con el QR de Saturna y manda el comprobante; la central carga los créditos aquí.",
+                "va_a": "Saturna (cuenta de Saturna)",
+            }
+        )
+        if s.immediate_delivery_credits:
+            cobros_saturna.append(
+                {
+                    "concepto": "Envío inmediato (vendedor → cliente)",
+                    "monto": f"+{s.immediate_delivery_credits} crédito por pedido",
+                    "quien_paga": "Vendedor (de sus créditos)",
+                    "como": "Se descuenta solo al crear el pedido.",
+                    "va_a": "Saturna",
+                }
+            )
+        cobros_saturna.append(
+            {
+                "concepto": "Comisión por entrega a domicilio desde la paquetería",
+                "monto": f"Bs {s.commission_delivery_bs:.2f} por entrega",
+                "quien_paga": "Paquetería aliada",
+                "como": "Se factura a la paquetería a fin de mes (el repartidor no maneja dinero de Saturna).",
+                "va_a": "Saturna",
+            }
+        )
+    else:
+        cobros_saturna += [
+            {
+                "concepto": "Comisión por recojo",
+                "monto": f"Bs {s.commission_pickup_bs:.2f} por recojo",
+                "quien_paga": "Vendedor (va dentro del precio que paga al repartidor)",
+                "como": "El repartidor la cobra y luego la liquida a Saturna.",
+                "va_a": "Saturna",
+            },
+            {
+                "concepto": "Comisión por entrega a domicilio",
+                "monto": f"Bs {s.commission_delivery_bs:.2f} por entrega",
+                "quien_paga": "Cliente (va dentro del precio de la entrega)",
+                "como": "El repartidor la cobra y luego la liquida a Saturna.",
+                "va_a": "Saturna",
+            },
+        ]
+    cobros_saturna.append(
+        {
+            "concepto": "Suscripción de paqueterías (opcional)",
+            "monto": f"Básico Bs {PLANS['basic']['price_bs']}/mes · Premium Bs {PLANS['premium']['price_bs']}/mes",
+            "quien_paga": "Paquetería aliada",
+            "como": "Mensual; el plan Gratuito no paga.",
+            "va_a": "Saturna",
+        }
+    )
+    no_es_de_saturna = [
+        {
+            "concepto": "Tarifa del recojo",
+            "monto": f"desde Bs {pricing.PICKUP_BASE_LOCAL_BS:.2f} (local) / Bs {pricing.PICKUP_BASE_HOME_BS:.2f} "
+            f"(domicilio) + Bs {pricing.PICKUP_EXTRA_ITEM_BS:.2f} por paquete extra",
+            "quien_paga": "Vendedor",
+            "va_a": "Repartidor (efectivo o QR)",
+        },
+        {
+            "concepto": "Tarifa de la entrega a domicilio",
+            "monto": f"desde Bs {pricing.DELIVERY_BASE_MOTO_BS:.2f} en moto / Bs {pricing.DELIVERY_BASE_BIKE_BS:.2f} en "
+            f"bici + Bs {pricing.DELIVERY_DISTANCE_PER_KM_BS:.2f}/km",
+            "quien_paga": "Cliente",
+            "va_a": "Repartidor (efectivo o QR)",
+        },
+    ]
+    credits_bs = r["creditos_vendidos_bs"] if prepaid else 0.0
+    total = round(credits_bs + r["comisiones_entrega_bs"] + r["comisiones_recojo_bs"], 2)
+    ingresos = [
+        {"concepto": "Créditos vendidos a vendedores", "monto_bs": credits_bs},
+        {"concepto": "Comisión por entregas a domicilio", "monto_bs": r["comisiones_entrega_bs"]},
+    ]
+    if r["comisiones_recojo_bs"] > 0 or not prepaid:
+        ingresos.append(
+            {
+                "concepto": "Comisión por recojos" + (" (pedidos del modelo anterior)" if prepaid else ""),
+                "monto_bs": r["comisiones_recojo_bs"],
+            }
+        )
+    return {
+        "modo_cobro": "prepago" if prepaid else "comision",
+        "periodo": rep["periodo"],
+        "desde_bo": rep["desde_bo"],
+        "hasta_bo": rep["hasta_bo"],
+        "resumen_simple": (
+            "Saturna gana vendiendo créditos a los vendedores (cada paquete enviado gasta 1 crédito) y cobrando "
+            "una comisión por cada entrega a domicilio a la paquetería. El repartidor se queda con su tarifa completa."
+            if prepaid
+            else "Saturna gana una comisión fija por cada recojo y cada entrega, que el repartidor cobra y luego liquida."
+        ),
+        "cobros_saturna": cobros_saturna,
+        "dinero_que_no_es_de_saturna": no_es_de_saturna,
+        "ingresos_periodo": ingresos,
+        "ingresos_total_bs": total,
+        "suscripciones_activas": {"basico": subs["basic"], "premium": subs["premium"], "mensual_bs": subs_bs},
+        "creditos_regalados": r["creditos_regalados"],
+        "creditos_usados": r["creditos_usados"],
+        "creditos_usados_bs": r["creditos_usados_bs"],
+    }

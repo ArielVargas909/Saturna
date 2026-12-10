@@ -300,6 +300,8 @@ export const superAdminApi = {
       method: "POST",
       body: JSON.stringify({ creditos, monto_bs, nota }),
     }),
+  revenueModel: (period: string) =>
+    superFetch<RevenueModel>(`/superadmin/revenue-model?period=${period}`),
   economics: (p: EconomicsParams) =>
     superFetch<EconomicsResult>(
       `/superadmin/economics?${new URLSearchParams(
@@ -381,3 +383,30 @@ export const superAdminApi = {
       { method: "POST" },
     ),
 };
+
+export interface RevenueModel {
+  modo_cobro: "prepago" | "comision";
+  periodo: string;
+  desde_bo: string;
+  hasta_bo: string;
+  resumen_simple: string;
+  cobros_saturna: Array<{
+    concepto: string;
+    monto: string;
+    quien_paga: string;
+    como: string;
+    va_a: string;
+  }>;
+  dinero_que_no_es_de_saturna: Array<{
+    concepto: string;
+    monto: string;
+    quien_paga: string;
+    va_a: string;
+  }>;
+  ingresos_periodo: Array<{ concepto: string; monto_bs: number }>;
+  ingresos_total_bs: number;
+  suscripciones_activas: { basico: number; premium: number; mensual_bs: number };
+  creditos_regalados: number;
+  creditos_usados: number;
+  creditos_usados_bs: number;
+}

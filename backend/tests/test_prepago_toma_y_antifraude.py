@@ -261,3 +261,8 @@ def test_report_shows_prepaid_income(client, prepago):
     row = next(v for v in sc if v["telefono"] == "59174449999")
     assert (row["regalo"], row["comprados"], row["usados"], row["creditos"]) == (10, 20, 2, 28)
     assert {m["motivo"] for m in row["movimientos"]} == {"bienvenida", "consumo", "compra"}
+    rm = client.get("/superadmin/revenue-model?period=diario", headers=sup).json()
+    assert rm["modo_cobro"] == "prepago"
+    assert rm["ingresos_total_bs"] == res["ingresos_saturna_bs"]
+    assert any("Créditos" in c["concepto"] for c in rm["cobros_saturna"])
+    assert rm["dinero_que_no_es_de_saturna"][0]["va_a"].startswith("Repartidor")

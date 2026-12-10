@@ -315,6 +315,13 @@ class SellerCreditsIn(BaseModel):
     nota: str = Field(default="", max_length=200)
 
 
+@router.get("/revenue-model")
+def superadmin_revenue_model(db: DB, _admin: CurrentSuperAdmin, period: str = Query("mensual")):
+    """Qué cobra Saturna, quién paga, a dónde va el dinero y los ingresos reales del periodo."""
+    _require_superadmin_flag()
+    return reports.revenue_model(db, period)
+
+
 @router.get("/seller-credits")
 def superadmin_seller_credits(db: DB, _admin: CurrentSuperAdmin):
     """Saldo de créditos prepagados de cada vendedor y paquetes a la venta."""
