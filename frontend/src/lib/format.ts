@@ -36,3 +36,22 @@ export const STATE_STYLE: Record<string, string> = {
 };
 
 export const PLAN_LABEL = { free: "Gratuito", basic: "Básico", premium: "Premium" } as const;
+
+/** Estados de recojos/envíos con texto simple y emoji, para que cualquiera los entienda. */
+export const PICKUP_LABEL: Record<string, string> = {
+  pendiente_asignacion: "⏳ Buscando repartidor",
+  esperando_cliente: "🙋 Esperando al cliente",
+  repartidor_asignado: "🛵 Repartidor en camino",
+  recogido: "📦 Paquete recogido",
+  en_transito_a_paqueteria: "🚚 Llevando a la paquetería",
+  entregado_en_paqueteria: "🏪 Llegó a la paquetería",
+  notificado_al_comprador: "📲 Cliente avisado",
+  entregado_al_comprador: "✅ Entregado al cliente",
+  entregado: "✅ Entregado",
+  cancelado: "❌ Cancelado",
+};
+
+export function pickupLabel(status: string | null | undefined): string {
+  if (!status) return "—";
+  return PICKUP_LABEL[status] ?? status.replace(/_/g, " ");
+}

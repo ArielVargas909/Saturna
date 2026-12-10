@@ -64,7 +64,7 @@
 }
 @layer components {
   .btn {
-    @apply relative inline-flex items-center justify-center gap-2 overflow-hidden rounded-xl px-4 py-2.5 text-sm font-semibold;
+    @apply relative inline-flex min-h-[44px] items-center justify-center gap-2 overflow-hidden rounded-xl px-4 py-2.5 text-sm font-bold;
     transform: translateY(0);
     transition:
       transform 180ms ease,
@@ -103,7 +103,7 @@
     @apply btn border border-app-border bg-white text-ink shadow-[0_4px_14px_rgba(11,20,69,0.06)] hover:border-cyan-500/70 hover:bg-[var(--state-notified-bg)] hover:shadow-[0_8px_20px_rgba(31,182,245,0.14)];
   }
   .input {
-    @apply w-full rounded-xl border border-app-border bg-white px-3 py-2.5 text-sm shadow-[inset_0_1px_2px_rgba(11,20,69,0.03)] placeholder:text-app-muted;
+    @apply min-h-[46px] w-full rounded-xl border-2 border-app-border bg-white px-3.5 py-2.5 text-base shadow-[inset_0_1px_2px_rgba(11,20,69,0.03)] placeholder:text-app-muted;
     transition: border-color 180ms ease, box-shadow 180ms ease, background-color 180ms ease;
   }
   .input:focus {
@@ -111,7 +111,7 @@
     box-shadow: 0 0 0 4px rgba(31, 182, 245, 0.14), 0 8px 20px rgba(11, 20, 69, 0.05);
   }
   .card {
-    @apply rounded-2xl border border-app-border/90 bg-white p-5;
+    @apply rounded-3xl border border-app-border/90 bg-white p-5;
     box-shadow: 0 14px 40px rgba(11, 20, 69, 0.06), 0 2px 8px rgba(11, 20, 69, 0.04);
     backdrop-filter: blur(12px);
     transition: transform 180ms ease, box-shadow 180ms ease, border-color 180ms ease;
@@ -164,6 +164,55 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.72);
   backdrop-filter: blur(18px);
 }
+
+/* ---------- Animaciones del login (tema Saturna) ---------- */
+@keyframes ride {
+  0%, 100% { transform: translateY(0) rotate(-3deg); }
+  50% { transform: translateY(-6px) rotate(3deg); }
+}
+@keyframes spin-slow { to { transform: rotate(360deg); } }
+@keyframes spin-rev { to { transform: rotate(-360deg); } }
+@keyframes twinkle {
+  0%, 100% { opacity: 0.25; }
+  50% { opacity: 1; }
+}
+@keyframes drive {
+  0% { left: 2%; }
+  100% { left: 92%; }
+}
+@keyframes rise {
+  from { opacity: 0; transform: translateY(14px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.stars {
+  background-image:
+    radial-gradient(1.5px 1.5px at 10% 20%, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 30% 70%, #fff 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 55% 15%, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 75% 45%, #fff 50%, transparent 51%),
+    radial-gradient(2px 2px at 88% 80%, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 20% 90%, #fff 50%, transparent 51%),
+    radial-gradient(1.5px 1.5px at 65% 88%, #fff 50%, transparent 51%),
+    radial-gradient(1px 1px at 42% 40%, #fff 50%, transparent 51%);
+  animation: twinkle 4s ease-in-out infinite;
+}
+.planet {
+  background: radial-gradient(circle at 32% 28%, #8EE3FF 0%, #1FB6F5 28%, #1B2A78 70%, #0B1445 100%);
+  box-shadow: 0 0 60px rgba(31, 182, 245, 0.45), inset -18px -22px 40px rgba(11, 20, 69, 0.55);
+}
+.planet-ring {
+  border: 10px solid rgba(225, 29, 72, 0.55);
+  border-top-color: rgba(255, 255, 255, 0.85);
+  border-bottom-color: rgba(31, 182, 245, 0.7);
+  border-radius: 9999px;
+  transform: rotateX(72deg) rotateZ(-18deg);
+}
+.orbit-track { animation: spin-slow 16s linear infinite; }
+.orbit-track > * { animation: spin-rev 16s linear infinite; }
+.orbit-track.slow { animation-duration: 26s; }
+.orbit-track.slow > * { animation-duration: 26s; }
+.route-rider { animation: drive 6s ease-in-out infinite alternate; }
+.rise { animation: rise 600ms ease both; }
 @media (prefers-reduced-motion: reduce) {
   * {
     animation: none !important;

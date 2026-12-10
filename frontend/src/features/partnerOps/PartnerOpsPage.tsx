@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ErrorNote, Loading } from "../../components/ui";
 import { api } from "../../lib/api";
+import { pickupLabel } from "../../lib/format";
 import { partnerOpsApi, type IntakeIssueResult } from "./api";
 
 export default function PartnerOpsPage() {
@@ -100,7 +101,7 @@ export default function PartnerOpsPage() {
               >
                 <span>
                   <strong className="font-mono">{r.code}</strong> · {r.seller_name} · {r.num_items} paquete(s) ·{" "}
-                  {r.courier_name ? `repartidor ${r.courier_name}` : "sin repartidor"} · {r.status}
+                  {r.courier_name ? `repartidor ${r.courier_name}` : "sin repartidor"} · {pickupLabel(r.status)}
                 </span>
                 <button
                   onClick={() => issueMut.mutate(r.id)}

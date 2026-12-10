@@ -5,6 +5,24 @@ import { useSearchParams } from "react-router-dom";
 import { ErrorNote, Field, Loading } from "../../components/ui";
 import { ApiError } from "../../lib/api";
 import { courierPortalApi, courierToken } from "./api";
+import { pickupLabel } from "../../lib/format";
+
+const PICKUP_STEPS = ["repartidor_asignado", "recogido", "en_transito_a_paqueteria", "entregado_en_paqueteria"];
+const STEP_TEXT = ["Ir a recoger", "Recogido", "En camino", "Entregado"];
+
+function StepBar({ estado }: { estado: string }) {
+  const idx = Math.max(PICKUP_STEPS.indexOf(estado), estado.startsWith("entregado") || estado === "notificado_al_comprador" ? 3 : -1);
+  return (
+    <ol className="mt-3 grid grid-cols-4 gap-1" aria-label="Avance del recojo">
+      {STEP_TEXT.map((t, i) => (
+        <li key={t} className="text-center">
+          <span className={`block h-2 rounded-full ${i <= idx ? "bg-emerald-500" : "bg-slate-200"}`} />
+          <span className={`mt-1 block text-[10px] font-semibold ${i <= idx ? "text-emerald-700" : "text-slate-400"}`}>{t}</span>
+        </li>
+      ))}
+    </ol>
+  );
+}
 
 export default function CourierPortalPage() {
   const qc = useQueryClient();
@@ -89,10 +107,20 @@ export default function CourierPortalPage() {
 
   if (!authed) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-100 p-4">
-        <div className="w-full max-w-sm rounded-2xl bg-white p-6 shadow-xl">
-          <p className="text-xs font-bold uppercase text-cyan-600">Portal Repartidor Saturna</p>
-          <h1 className="mt-1 text-xl font-black text-slate-900">Acceso rápido por WhatsApp</h1>
+      <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-brand-900 p-4">
+        <div className="stars pointer-events-none absolute inset-0" />
+        <div className="login-cosmos pointer-events-none absolute inset-0 opacity-40" />
+        <div className="relative w-full max-w-sm rounded-3xl bg-white p-6 shadow-2xl">
+          <div className="-mt-14 mb-2 flex justify-center">
+            <span className="flex h-20 w-20 items-center justify-center rounded-full bg-gradient-to-br from-cyan-500 to-brand-700 text-4xl shadow-lg ring-4 ring-white animate-[ride_2.4s_ease-in-out_infinite]" aria-hidden>
+              🛵
+            </span>
+          </div>
+          <p className="text-center text-xs font-bold uppercase tracking-widest text-cyan-600">Portal del repartidor</p>
+          <h1 className="mt-1 text-center text-2xl font-black text-slate-900">¡Hola! 👋</h1>
+          <p className="mt-1 text-center text-sm text-slate-500">
+            {step === "phone" ? "Paso 1 de 2: escribe tu número y te mandamos un código por WhatsApp." : "Paso 2 de 2: escribe el código que te llegó por WhatsApp."}
+          </p>
           <ErrorNote error={reqMut.error || verMut.error} />
           {hint && <p className="mt-2 rounded-lg bg-sky-50 p-2 text-xs text-sky-900">{hint}</p>}
 
@@ -110,11 +138,12 @@ export default function CourierPortalPage() {
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="79990001"
-                  className="w-full rounded-xl border px-3 py-2 text-sm"
+                  inputMode="tel"
+                  className="input text-lg"
                 />
               </Field>
-              <button type="submit" className="w-full rounded-xl bg-brand-900 py-2.5 text-sm font-bold text-white">
-                Enviar código por WhatsApp
+              <button type="submit" className="btn-primary w-full py-3.5 text-base">
+                📲 Enviar código por WhatsApp
               </button>
             </form>
           ) : (
@@ -129,13 +158,14 @@ export default function CourierPortalPage() {
                 <input
                   required
                   maxLength={6}
+                  inputMode="numeric"
                   value={code}
                   onChange={(e) => setCode(e.target.value)}
-                  className="w-full rounded-xl border px-3 py-2 font-mono text-sm tracking-widest"
+                  className="input text-center font-mono text-2xl tracking-[0.5em]"
                 />
               </Field>
-              <button type="submit" className="w-full rounded-xl bg-cyan-500 py-2.5 text-sm font-bold text-brand-900">
-                Ingresar
+              <button type="submit" className="btn-accent w-full py-3.5 text-base">
+                ✅ Ingresar
               </button>
             </form>
           )}
@@ -310,7 +340,7 @@ export default function CourierPortalPage() {
             <div key={d.id} className="rounded-2xl border bg-white p-4 text-xs shadow-sm">
               <div className="flex justify-between font-bold">
                 <span>
-                  {d.codigo} · {d.estado}
+                  {d.codigo} · {pickupLabel(d.estado)}
                 </span>
                 <span className="text-emerald-700">Pago: Bs {d.tarifa_repartidor_bs.toFixed(2)}</span>
               </div>
@@ -369,7 +399,7 @@ export default function CourierPortalPage() {
             <div key={p.id} className="rounded-2xl border bg-white p-4 text-xs shadow-sm">
               <div className="flex justify-between font-bold">
                 <span>
-                  {p.codigo} · {p.estado}
+                  {p.codigo} · {pickupLabel(p.estado)}
                 </span>
                 <span className="text-emerald-700">Pago: Bs {p.tarifa_repartidor_bs.toFixed(2)}</span>
               </div>
@@ -379,6 +409,7 @@ export default function CourierPortalPage() {
               <p className="text-slate-600">
                 Vendedor: {p.contacto_nombre} · {p.contacto_telefono}
               </p>
+              <StepBar estado={p.estado} />
               {["repartidor_asignado", "recogido", "en_transito_a_paqueteria"].includes(p.estado) &&
                 (p.cobrar_vendedor_bs ?? 0) > 0 && (
                   <div className="mt-1 flex flex-wrap items-center gap-2">
