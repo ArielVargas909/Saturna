@@ -17,7 +17,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
 from app.core.deps import DB
 from app.core.phone import normalize_phone
-from app.core.timeutil import to_local, utcnow
+from app.core.timeutil import utcnow
 from app.modules.logistics import intake_qr, qr_delivery, service
 from app.modules.logistics.models import Courier, Delivery, Pickup
 from app.modules.logistics.rbac_models import CourierAccessCode
@@ -196,32 +196,15 @@ def courier_submit_evidence(data: CourierEvidenceIn, db: DB, courier: CurrentCou
     )
 
 
-@router.post("/pickups/{pickup_id}/intake-qr")
-def courier_get_intake_qr(pickup_id: int, db: DB, courier: CurrentCourier):
-    """Genera/muestra el QR de ingreso a paquetería en pantalla para que el encargado lo escanee."""
+class CourierScanIn(BaseModel):
+    token: str = Field(min_length=6, max_length=200)
+
+
+@router.post("/scan")
+def courier_scan_qr(data: CourierScanIn, db: DB, courier: CurrentCourier):
+    """Escanea el QR del vendedor (recojo), el que genera la paquetería (ingreso) o el del cliente (entrega)."""
     _require_courier_portal_flag()
-    if not get_settings().feature_intake_qr:
-        raise HTTPException(404, "QR de ingreso desactivado por configuración")
-    pickup = db.scalar(select(Pickup).options(selectinload(Pickup.request)).where(Pickup.id == pickup_id))
-    if pickup is None or pickup.courier_id != courier.id:
-        raise HTTPException(404, "Recojo no encontrado o no asignado a tu cuenta")
-    if pickup.intake_qr_validated_at is not None or pickup.status in (
-        "entregado_en_paqueteria",
-        "notificado_al_comprador",
-        "entregado_al_comprador",
-        "cancelado",
-    ):
-        raise HTTPException(409, "Este recojo ya fue ingresado en la paquetería")
-    token, expires = intake_qr.issue_intake_qr(db, pickup.id, revoke_previous=False)
-    return {
-        "ok": True,
-        "pickup_id": pickup.id,
-        "codigo": pickup.request.code,
-        "destino_paqueteria": pickup.request.destination_center_name,
-        "token": token,
-        "qr_data_uri": qr_service.qr_data_uri(token),
-        "vence": to_local(expires).strftime("%d/%m/%Y %H:%M"),
-    }
+    return intake_qr.courier_scan(db, courier, data.token)
 
 
 @router.post("/deliveries/validate-qr")

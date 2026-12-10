@@ -19,6 +19,21 @@ CORREOS_DE_BOLIVIA_REF = {
 }
 
 
+def find_partner_by_name(db: Session, name: str) -> PartnerPackageCenter | None:
+    """Busca una paquetería aliada activa por nombre (exacto o coincidencia parcial única)."""
+    from app.modules.logistics.intake_qr import _norm_name
+
+    target = _norm_name(name)
+    if len(target) < 3:
+        return None
+    rows = db.scalars(select(PartnerPackageCenter).where(PartnerPackageCenter.active.is_(True))).all()
+    exact = [r for r in rows if _norm_name(r.name) == target]
+    if len(exact) == 1:
+        return exact[0]
+    partial = [r for r in rows if target in _norm_name(r.name) or (_norm_name(r.name) and _norm_name(r.name) in target)]
+    return partial[0] if len(partial) == 1 else None
+
+
 def weight_tier_for_kg(weight_kg: float) -> str:
     w = float(weight_kg or 1.0)
     if w <= 2.0:

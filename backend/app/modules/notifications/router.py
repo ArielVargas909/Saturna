@@ -114,6 +114,17 @@ def _transcribe_incoming_audio(phone: str, audio: dict) -> str:
     return transcript
 
 
+def location_to_text(loc: dict) -> str:
+    """Convierte la ubicación GPS compartida en WhatsApp en texto que entiende el agente."""
+    try:
+        lat = float(loc.get("latitude"))
+        lng = float(loc.get("longitude"))
+    except (TypeError, ValueError):
+        return ""
+    label = " ".join(str(loc.get(k) or "").strip() for k in ("name", "address")).strip()
+    return f"[UBICACION lat={lat:.6f} lng={lng:.6f}] {label}".strip()
+
+
 def process_incoming(payload: dict) -> None:
     s = get_settings()
     for entry in payload.get("entry", []):
@@ -133,6 +144,8 @@ def process_incoming(payload: dict) -> None:
                     text = f"[FOTO_WHATSAPP media_id={media_id}] {caption}".strip() if media_id else ""
                 elif msg_type == "audio":
                     text = _transcribe_incoming_audio(phone, msg.get("audio") or {})
+                elif msg_type == "location":
+                    text = location_to_text(msg.get("location") or {})
                 else:  # otros tipos (stickers, videos, documentos) quedan fuera del MVP
                     log.info("Mensaje WhatsApp ignorado por tipo=%s", msg_type)
                     continue
@@ -227,7 +240,11 @@ def reserve_text_messages(payload: dict) -> dict:
                     continue
                 filtered_messages = []
                 for msg in value.get("messages", []):
-                    allowed_types = ("text", "image", "audio") if get_settings().feature_couriers else ("text", "audio")
+                    allowed_types = (
+                        ("text", "image", "audio", "location")
+                        if get_settings().feature_couriers
+                        else ("text", "audio", "location")
+                    )
                     if msg.get("type") not in allowed_types:
                         continue
                     message_id = msg.get("id")

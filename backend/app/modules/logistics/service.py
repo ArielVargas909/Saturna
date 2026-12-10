@@ -55,13 +55,43 @@ def _clean_phone(raw: str) -> str:
         raise HTTPException(422, str(exc)) from None
 
 
+def app_root_url() -> str:
+    """Raíz pública de la app web (frontend), deducida del formulario de repartidor."""
+    return (get_settings().courier_form_url or "").split("#", 1)[0].rstrip("/")
+
+
+def courier_form_short_link() -> str:
+    """Enlace al formulario de repartidor SIN '#': algunos navegadores de WhatsApp pierden lo que va tras el '#'
+    y abrían la portada (registro de paquetería). /r/repartidor/ es una página estática que redirige."""
+    s = get_settings()
+    root = app_root_url()
+    if root.startswith("http") and "#" in (s.courier_form_url or ""):
+        return f"{root}/r/repartidor/"
+    return s.courier_form_url
+
+
+def maps_link(lat: float | None, lng: float | None) -> str:
+    if lat is None or lng is None:
+        return ""
+    return f"https://maps.google.com/?q={lat:.6f},{lng:.6f}"
+
+
+def _destination_map(db: Session, req: PickupRequest) -> str:
+    if req.service_mode == "inmediato":
+        return maps_link(req.dest_lat, req.dest_lng)
+    center = intake_qr.resolve_destination_tenant(db, req.destination_center_name)
+    if center is None:
+        return ""
+    return maps_link(center.latitude, center.longitude) or (center.maps_url or "")
+
+
 def courier_portal_link(courier_phone: str = "") -> str:
     """Enlace al portal del repartidor, con su teléfono ya escrito para que solo pida el código de acceso."""
     s = get_settings()
     base = (s.courier_portal_url or "").strip()
     if not base:
-        root = (s.courier_form_url or "").split("#", 1)[0].rstrip("/")
-        base = f"{root}/#/courier" if root else "/#/courier"
+        root = app_root_url()
+        base = f"{root}/r/portal/" if root.startswith("http") else "/#/courier"
     digits = "".join(ch for ch in (courier_phone or "") if ch.isdigit())
     local = digits[-8:] if len(digits) >= 8 else digits
     return f"{base}?tel={local}" if local else base
@@ -259,7 +289,13 @@ def create_pickup_order(
     center_fee_bs: Decimal = Decimal("0.00"),
     optional_delivery_fee_bs: Decimal = Decimal("0.00"),
     tenant_id: int | None = None,
+    service_mode: str = "paqueteria",
+    pickup_lat: float | None = None,
+    pickup_lng: float | None = None,
+    dest_lat: float | None = None,
+    dest_lng: float | None = None,
 ) -> tuple[PickupRequest, Pickup, dict]:
+    immediate = service_mode == "inmediato"
     norm = _clean_phone(seller_phone)
     seller = db.scalar(select(Seller).where(Seller.phone == norm))
     if seller is None:
@@ -285,11 +321,13 @@ def create_pickup_order(
         if partner is None:
             raise HTTPException(404, "Paquetería aliada no encontrada")
         dest_name = partner.name
-        if effective_center_fee == 0:
-            tier = partners_svc.weight_tier_for_kg(weight_kg)
-            price_row = next((p for p in partner.prices if p.weight_tier == tier), None)
-            if price_row is not None:
-                effective_center_fee = price_row.min_price_bs
+        # La tarifa de la paquetería NO se suma al recojo: el vendedor paga lo mismo que se le cotizó
+        # (la paquetería cobra su envío directamente en mostrador).
+    elif dest_name:
+        partner = partners_svc.find_partner_by_name(db, dest_name)
+        if partner is not None:
+            partner_center_id = partner.id
+            dest_name = partner.name
 
     # Normaliza la lista de paquetes/destinatarios (soporta 1 o N compradores distintos en un mismo recojo)
     normalized_items: list[dict] = []
@@ -340,13 +378,19 @@ def create_pickup_order(
             }
         )
 
+    if immediate:
+        if len(normalized_items) != 1 or not normalized_items[0]["buyer_phone"]:
+            raise HTTPException(422, "El envío inmediato es para un solo cliente: necesito su nombre y teléfono.")
+        if dest_lat is None or dest_lng is None:
+            raise HTTPException(422, "Para el envío inmediato necesito la ubicación GPS del cliente.")
+        dest_name = "Entrega directa al cliente"
     effective_num_items = max(int(num_items or 1), len(normalized_items) or 1)
     if limit_msg := pricing.check_pickup_limits(num_items=effective_num_items, extra_km=extra_km, weight_kg=weight_kg):
         raise HTTPException(422, limit_msg)
 
     # Paquetería de destino: si el nombre coincide con una paquetería registrada, el pedido queda a su nombre
     # (así solo ella puede escanear el QR de ingreso y lo ve en su panel operativo)
-    dest_tenant = intake_qr.resolve_destination_tenant(db, dest_name)
+    dest_tenant = None if immediate else intake_qr.resolve_destination_tenant(db, dest_name)
     if dest_tenant is not None:
         tenant_id = dest_tenant.id
         dest_name = dest_tenant.name
@@ -363,6 +407,11 @@ def create_pickup_order(
         optional_delivery_fee_bs=optional_delivery_fee_bs,
     )
     dec = quote["_decimals"]
+    delivery_fee = Decimal("0.00")
+    if immediate:
+        dq = pricing.quote_immediate_delivery(pickup_lat, pickup_lng, dest_lat, dest_lng)
+        delivery_fee = Decimal(str(dq["total_bs"]))
+        quote["entrega_inmediata"] = dq
 
     def _upsert_buyer(phone_val: str, name_val: str, zone_val: str, addr_val: str) -> int | None:
         if not phone_val:
@@ -440,7 +489,13 @@ def create_pickup_order(
         optional_delivery_fee_bs=dec["optional_delivery_fee_bs"],
         platform_commission_bs=dec["platform_commission_bs"],
         total_bs=dec["total_bs"],
-        status="confirmado",
+        status="esperando_cliente" if immediate else "confirmado",
+        service_mode="inmediato" if immediate else "paqueteria",
+        pickup_lat=pickup_lat,
+        pickup_lng=pickup_lng,
+        dest_lat=dest_lat,
+        dest_lng=dest_lng,
+        delivery_fee_bs=delivery_fee,
     )
     db.add(req)
     db.flush()
@@ -460,16 +515,146 @@ def create_pickup_order(
                 cod_amount_bs=it["cod_amount_bs"],
             )
         )
-    pickup = Pickup(request_id=req.id, status="pendiente_asignacion")
+    pickup = Pickup(request_id=req.id, status="esperando_cliente" if immediate else "pendiente_asignacion")
     db.add(pickup)
     db.commit()
     db.refresh(req)
     db.refresh(pickup)
-    if get_settings().feature_intake_qr:
-        intake_token, _ = intake_qr.issue_intake_qr(db, pickup.id)
-        quote["qr_ingreso_token"] = intake_token
+    if immediate:
+        it = normalized_items[0]
+        whatsapp.send_text(
+            it["buyer_phone"],
+            f"Hola {it['buyer_name']}, soy Saturna. {req.seller_name or 'Tu vendedor'} quiere enviarte "
+            f"\"{it['declared_content']}\" directo a tu ubicación. La entrega te cuesta Bs {delivery_fee:.2f} "
+            f"(pago al recibir). ¿Confirmas el envío? Responde SÍ o NO. (Pedido {req.code})",
+        )
     quote["paquetes_registrados"] = len(normalized_items)
     return req, pickup, quote
+
+
+def find_pending_immediate_for_buyer(db: Session, buyer_phone: str) -> Pickup | None:
+    norm = _clean_phone(buyer_phone)
+    return db.scalar(
+        select(Pickup)
+        .join(PickupRequest, PickupRequest.id == Pickup.request_id)
+        .options(selectinload(Pickup.request))
+        .where(
+            PickupRequest.service_mode == "inmediato",
+            PickupRequest.buyer_phone == norm,
+            Pickup.status == "esperando_cliente",
+        )
+        .order_by(Pickup.id.desc())
+    )
+
+
+def buyer_answer_immediate(db: Session, pickup: Pickup, accepted: bool) -> str:
+    """El cliente acepta o rechaza el precio de entrega del envío inmediato; se avisa al vendedor."""
+    req = pickup.request
+    if not accepted:
+        pickup.status = "cancelado"
+        req.status = "cancelado"
+        db.commit()
+        whatsapp.send_text(
+            req.seller_phone,
+            f"Tu cliente {req.buyer_name} no aceptó la entrega inmediata {req.code}, así que la cancelamos. "
+            "No se te cobrará nada.",
+        )
+        return "Entendido, cancelamos el envío. Si cambias de opinión, avísale a tu vendedor."
+    pickup.status = "pendiente_asignacion"
+    req.status = "confirmado"
+    req.buyer_confirmed_at = utcnow()
+    db.commit()
+    whatsapp.send_text(
+        req.seller_phone,
+        f"¡Tu cliente {req.buyer_name} confirmó la entrega inmediata {req.code}! "
+        "Enseguida asignamos un repartidor para recoger el paquete.",
+    )
+    return (
+        f"¡Listo! Confirmaste tu entrega {req.code} por Bs {req.delivery_fee_bs:.2f}. Cuando el repartidor "
+        "recoja el paquete te enviaremos un QR: muéstraselo al recibir."
+    )
+
+
+def mark_picked_up(db: Session, pickup: Pickup, courier: Courier) -> dict:
+    """El repartidor escaneó el QR del vendedor: el paquete pasó a su custodia."""
+    req = pickup.request
+    pickup.status = "recogido"
+    pickup.picked_up_at = utcnow()
+    db.commit()
+    if req.service_mode == "inmediato":
+        dest_txt = f"{req.buyer_name}"
+        whatsapp.send_text(
+            req.seller_phone,
+            f"Confirmado: {courier.name} recibió tu paquete ({req.code}) y va directo a tu cliente {req.buyer_name}.",
+        )
+        if req.buyer_phone:
+            intake_qr.send_handover_qr(
+                db,
+                pickup,
+                purpose="entrega",
+                phone=req.buyer_phone,
+                caption=(
+                    f"Tu paquete {req.code} va en camino con {courier.name}. Muestra este QR al repartidor "
+                    f"cuando te lo entregue (uso único). Total a pagar: Bs {req.delivery_fee_bs:.2f}."
+                ),
+            )
+    else:
+        dest_txt = req.destination_center_name
+        whatsapp.send_text(
+            req.seller_phone,
+            f"Confirmado: {courier.name} recibió tu paquete ({req.code}) y va rumbo a {req.destination_center_name}.",
+        )
+    nxt = (
+        "Ve donde el cliente y escanea el QR que te mostrará."
+        if req.service_mode == "inmediato"
+        else "Al llegar a la paquetería pide al encargado que genere el QR de ingreso y escanéalo."
+    )
+    return {
+        "ok": True,
+        "tipo": "recojo",
+        "pickup_id": pickup.id,
+        "codigo": req.code,
+        "estado": pickup.status,
+        "mensaje_repartidor": f"¡Paquete recibido del vendedor! Destino: {dest_txt}. {nxt}",
+    }
+
+
+def mark_delivered_to_buyer(db: Session, pickup: Pickup, courier: Courier) -> dict:
+    """El repartidor escaneó el QR del cliente en el envío inmediato: entrega cerrada y comisión registrada."""
+    req = pickup.request
+    now = utcnow()
+    pickup.status = "entregado_al_comprador"
+    pickup.delivered_to_center_at = now
+    existing = db.scalar(
+        select(PlatformCommission).where(PlatformCommission.order_kind == "recojo", PlatformCommission.order_id == pickup.id)
+    )
+    if existing is None:
+        db.add(
+            PlatformCommission(
+                tenant_id=req.tenant_id,
+                order_kind="recojo",
+                order_id=pickup.id,
+                order_code=req.code,
+                commission_bs=(req.platform_commission_bs or pricing.commission_pickup_bs())
+                + pricing.commission_delivery_bs(),
+                courier_fee_bs=req.courier_fee_bs,
+                center_fee_bs=Decimal("0.00"),
+            )
+        )
+    db.commit()
+    whatsapp.send_text(
+        req.seller_phone,
+        f"¡Entregado! Tu cliente {req.buyer_name} recibió el paquete {req.code}. "
+        "¿Cómo calificarías al repartidor del 1 al 5?",
+    )
+    return {
+        "ok": True,
+        "tipo": "entrega_inmediata",
+        "pickup_id": pickup.id,
+        "codigo": req.code,
+        "estado": pickup.status,
+        "mensaje_repartidor": f"¡Entrega {req.code} confirmada con el QR del cliente! Cobra Bs {req.delivery_fee_bs:.2f}.",
+    }
 
 
 def assign_pickup_courier(
@@ -486,6 +671,10 @@ def assign_pickup_courier(
     courier = db.get(Courier, courier_id)
     if courier is None:
         raise HTTPException(404, "Repartidor no encontrado")
+    if pickup.status == "esperando_cliente":
+        raise HTTPException(409, "El cliente aún no confirmó el precio de la entrega inmediata")
+    if pickup.courier_id == courier.id and pickup.status in ACTIVE_PICKUP_STATES:
+        return pickup  # doble clic / reintento: no repetir los mensajes de WhatsApp
     eligible, reason = is_courier_eligible(courier)
     if not eligible:
         raise HTTPException(409, reason)
@@ -498,21 +687,48 @@ def assign_pickup_courier(
     db.refresh(pickup)
 
     req = pickup.request
-    whatsapp.send_text(
-        req.seller_phone,
-        f"¡Listo! Asignamos a {courier.name} ({courier.vehicle_type}) para tu recojo {req.code}. "
-        f"Destino: {req.destination_center_name}. Te avisaremos cuando recoja tu paquete.",
-    )
-    whatsapp.send_text(
-        courier.phone,
-        f"Nuevo pedido de RECOJO #{pickup.id} ({req.code}): recoge en {req.pickup_address} ({req.pickup_zone}), "
-        f"vendedor {req.seller_name} ({req.seller_phone}), {req.num_items} artículo(s). "
-        f"Llevar a: {req.destination_center_name}. Envía foto del paquete en puerta al recoger y muestra el QR "
-        "de ingreso al encargado al dejarlo.\n"
-        f"Mira el estado de tu pedido y genera tu QR de ingreso aquí: {courier_portal_link(courier.phone)}",
-    )
+    immediate = req.service_mode == "inmediato"
+    destino = f"tu cliente {req.buyer_name}" if immediate else req.destination_center_name
     if get_settings().feature_intake_qr:
-        intake_qr.send_intake_qr_to_courier(db, pickup, courier)
+        intake_qr.send_handover_qr(
+            db,
+            pickup,
+            purpose="recojo",
+            phone=req.seller_phone,
+            caption=(
+                f"¡Listo! Asignamos a {courier.name} ({courier.vehicle_type}) para tu recojo {req.code} "
+                f"(destino: {destino}). Cuando llegue, muéstrale este QR al entregarle el paquete (uso único)."
+            ),
+        )
+    else:
+        whatsapp.send_text(
+            req.seller_phone,
+            f"¡Listo! Asignamos a {courier.name} ({courier.vehicle_type}) para tu recojo {req.code}. "
+            f"Destino: {destino}. Te avisaremos cuando recoja tu paquete.",
+        )
+    lines = [
+        f"Nuevo pedido de RECOJO #{pickup.id} ({req.code}): recoge en {req.pickup_address} ({req.pickup_zone}), "
+        f"vendedor {req.seller_name} ({req.seller_phone}), {req.num_items} paquete(s)."
+    ]
+    if link := maps_link(req.pickup_lat, req.pickup_lng):
+        lines.append(f"📍 Ubicación del vendedor: {link}")
+    if immediate:
+        lines.append(f"Entrega DIRECTA a {req.buyer_name} ({req.buyer_phone}).")
+        if link_d := maps_link(req.dest_lat, req.dest_lng):
+            lines.append(f"📍 Ubicación del cliente: {link_d}")
+        lines.append(f"Cobra al cliente Bs {req.delivery_fee_bs:.2f} al entregar.")
+        lines.append("Pasos: 1) escanea el QR del vendedor al recoger, 2) escanea el QR del cliente al entregar.")
+    else:
+        lines.append(f"Llevar a: {req.destination_center_name}.")
+        center = intake_qr.resolve_destination_tenant(db, req.destination_center_name)
+        if center is not None and (link_c := maps_link(center.latitude, center.longitude) or center.maps_url):
+            lines.append(f"📍 Ubicación de la paquetería: {link_c}")
+        lines.append(
+            "Pasos: 1) escanea el QR del vendedor al recoger, 2) en la paquetería pide al encargado que genere "
+            "el QR de ingreso y escanéalo."
+        )
+    lines.append(f"Escanea los QR y mira tu pedido aquí: {courier_portal_link(courier.phone)}")
+    whatsapp.send_text(courier.phone, "\n".join(lines))
     return pickup
 
 
@@ -697,8 +913,8 @@ def record_transfer_evidence(
                     "etapa": stage,
                     "requiere_qr_ingreso": True,
                     "mensaje": (
-                        "Foto registrada, pero falta que el encargado de la paquetería escanee el QR de ingreso "
-                        "para confirmar la recepción."
+                        "Foto registrada, pero el ingreso aún NO está confirmado: pide al encargado de la paquetería "
+                        "que genere el QR de ingreso y escanéalo desde tu portal."
                     ),
                 }
             order.status = "entregado_en_paqueteria"
@@ -885,6 +1101,9 @@ def get_courier_orders(db: Session, courier_phone: str) -> dict:
                 "contacto_nombre": p.request.seller_name if active else "[oculto tras cierre]",
                 "contacto_telefono": p.request.seller_phone if active else "[oculto tras cierre]",
                 "tarifa_repartidor_bs": float(p.request.courier_fee_bs),
+                "modo_servicio": p.request.service_mode,
+                "mapa_recojo": maps_link(p.request.pickup_lat, p.request.pickup_lng) if active else "",
+                "mapa_destino": _destination_map(db, p.request) if active else "",
             }
         )
 

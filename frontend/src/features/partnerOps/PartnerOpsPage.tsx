@@ -1,27 +1,22 @@
 import { useState } from "react";
-import { Scanner } from "@yudiel/react-qr-scanner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ErrorNote, Loading } from "../../components/ui";
-import { partnerOpsApi, type IntakeScanResult } from "./api";
+import { partnerOpsApi, type IntakeIssueResult } from "./api";
 
 export default function PartnerOpsPage() {
   const qc = useQueryClient();
-  const [token, setToken] = useState("");
-  const [cameraOpen, setCameraOpen] = useState(false);
-  const [scanResult, setScanResult] = useState<IntakeScanResult | null>(null);
+  const [issued, setIssued] = useState<IntakeIssueResult | null>(null);
 
   const q = useQuery({
     queryKey: ["partner-ops-overview"],
     queryFn: partnerOpsApi.overview,
-    refetchInterval: 15000,
+    refetchInterval: issued ? 4000 : 15000,
   });
 
-  const scanMut = useMutation({
-    mutationFn: (raw: string) => partnerOpsApi.scanIntakeQR(raw.trim()),
+  const issueMut = useMutation({
+    mutationFn: (pickupId?: number) => partnerOpsApi.issueIntakeQR(pickupId),
     onSuccess: (res) => {
-      setScanResult(res);
-      setToken("");
-      setCameraOpen(false);
+      setIssued(res);
       qc.invalidateQueries({ queryKey: ["partner-ops-overview"] });
     },
   });
@@ -29,6 +24,8 @@ export default function PartnerOpsPage() {
   if (q.isLoading) return <Loading />;
   if (q.isError) return <ErrorNote error={q.error} />;
   const data = q.data!;
+  const pending = data.recojos_entrantes.filter((r) => !r.intake_qr_validated && r.status !== "cancelado");
+  const received = data.recojos_entrantes.filter((r) => r.intake_qr_validated).slice(0, 5);
 
   return (
     <div className="mx-auto max-w-5xl space-y-6">
@@ -36,102 +33,77 @@ export default function PartnerOpsPage() {
         <p className="text-xs font-bold uppercase tracking-wider text-cyan-700">Panel Operativo · Paquetería Aliada</p>
         <h1 className="text-2xl font-black text-slate-900">{data.paqueteria.name}</h1>
         <p className="text-sm text-slate-500">
-          Escanea el QR de ingreso del repartidor para registrar el paquete sin captura manual y notificar automáticamente al comprador.
+          Cuando llegue un repartidor, genera el QR de ingreso y pídele que lo escanee desde su portal. Así queda
+          certificado que el paquete llegó, se registra sin captura manual y se avisa al comprador.
         </p>
       </div>
 
       <section className="rounded-2xl border border-cyan-200 bg-white p-5 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-base font-bold text-slate-900">1. Escanear QR de ingreso a paquetería</h2>
+          <h2 className="text-base font-bold text-slate-900">1. Recibir paquete: generar QR de ingreso</h2>
           <button
             type="button"
-            onClick={() => setCameraOpen((v) => !v)}
+            onClick={() => issueMut.mutate(undefined)}
+            disabled={issueMut.isPending}
             className="rounded-xl bg-cyan-500 px-3.5 py-1.5 text-xs font-bold text-brand-900 hover:bg-cyan-400"
           >
-            {cameraOpen ? "Cerrar cámara" : "📷 Abrir cámara QR"}
+            {issueMut.isPending ? "Generando…" : "🔳 Generar QR de ingreso"}
           </button>
         </div>
-        {cameraOpen && (
-          <div className="mt-3 max-w-sm overflow-hidden rounded-xl border border-slate-200 bg-black">
-            <Scanner
-              onScan={(codes) => {
-                const val = codes[0]?.rawValue?.trim();
-                if (val && !scanMut.isPending) scanMut.mutate(val);
-              }}
-              formats={["qr_code"]}
-              onError={() => undefined}
-              components={{ finder: true }}
-              styles={{ container: { width: "100%" } }}
-            />
+        <div className="mt-2">
+          <ErrorNote error={issueMut.error} />
+        </div>
+        {issued && (
+          <div className="mt-4 flex flex-wrap items-center gap-4 rounded-xl border border-cyan-100 bg-cyan-50 p-4">
+            <img src={issued.qr_data_uri} alt="QR de ingreso" className="h-56 w-56 rounded-lg bg-white p-2" />
+            <div className="min-w-[14rem] flex-1 text-sm text-slate-700">
+              <p className="font-bold text-slate-900">
+                {issued.codigo ? `QR de ingreso para ${issued.codigo}` : "QR de ingreso de mostrador"}
+              </p>
+              <p className="mt-1">{issued.mensaje}</p>
+              <p className="mt-1 text-xs text-slate-500">
+                Uso único · vence a las {issued.vence} ({issued.vence_minutos} min)
+              </p>
+              <p className="mt-2 break-all font-mono text-[11px] text-slate-500">{issued.token}</p>
+              <button onClick={() => setIssued(null)} className="mt-2 text-xs text-slate-500 underline">
+                Cerrar
+              </button>
+            </div>
           </div>
         )}
-        <form
-          className="mt-3 flex flex-wrap gap-2"
-          onSubmit={(e) => {
-            e.preventDefault();
-            if (token.trim()) scanMut.mutate(token.trim());
-          }}
-        >
-          <input
-            value={token}
-            onChange={(e) => setToken(e.target.value)}
-            placeholder="O pega el código ING-..."
-            className="min-w-[16rem] flex-1 rounded-xl border border-slate-200 px-3.5 py-2 font-mono text-sm"
-          />
-          <button
-            type="submit"
-            disabled={scanMut.isPending}
-            className="rounded-xl bg-brand-900 px-5 py-2 text-sm font-bold text-white hover:bg-brand-700"
-          >
-            {scanMut.isPending ? "Validando…" : "Confirmar ingreso"}
-          </button>
-        </form>
-        <div className="mt-2">
-          <ErrorNote error={scanMut.error} />
-        </div>
-        {scanResult && (
-          <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-950">
-            <p className="font-bold">{scanResult.mensaje}</p>
-            <p className="mt-0.5 text-xs text-emerald-800">
-              Recojo {scanResult.pickup_code} · Vendedor: {scanResult.datos_paquete.vendedor_nombre}
-            </p>
-            {scanResult.paquetes_creados && scanResult.paquetes_creados.length > 0 ? (
-              <div className="mt-3 space-y-2">
-                {scanResult.paquetes_creados.map((p) => (
-                  <div key={p.package_id} className="rounded-lg border border-emerald-200 bg-white/80 p-2.5 text-xs">
-                    <div className="flex flex-wrap items-center justify-between gap-2 font-bold">
-                      <span className="font-mono text-emerald-900">{p.package_code}</span>
-                      <span className="text-[11px] font-semibold text-emerald-700">
-                        Aviso WhatsApp: {p.notificacion_estado}
-                      </span>
-                    </div>
-                    <p className="mt-1">
-                      <strong>Comprador:</strong> {p.comprador_nombre} ({p.comprador_telefono})
-                      {p.comprador_zona ? ` · Zona ${p.comprador_zona}` : ""}
-                    </p>
-                    <p>
-                      <strong>Contenido:</strong> {p.contenido_declarado} ({p.peso_kg} kg)
-                    </p>
-                  </div>
-                ))}
+        {received.length > 0 && (
+          <div className="mt-4 rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-950">
+            <p className="font-bold">Últimos ingresos confirmados</p>
+            {received.map((r) => (
+              <p key={r.id}>
+                ✔ {r.code} · {r.seller_name} · {r.num_items} paquete(s) · repartidor {r.courier_name ?? "—"}
+              </p>
+            ))}
+          </div>
+        )}
+        <h3 className="mt-5 text-sm font-bold text-slate-900">Repartidores en camino a tu paquetería ({pending.length})</h3>
+        {pending.length === 0 ? (
+          <p className="text-xs text-slate-500">No hay recojos pendientes de ingreso.</p>
+        ) : (
+          <div className="mt-2 space-y-2">
+            {pending.map((r) => (
+              <div
+                key={r.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 p-2.5 text-xs"
+              >
+                <span>
+                  <strong className="font-mono">{r.code}</strong> · {r.seller_name} · {r.num_items} paquete(s) ·{" "}
+                  {r.courier_name ? `repartidor ${r.courier_name}` : "sin repartidor"} · {r.status}
+                </span>
+                <button
+                  onClick={() => issueMut.mutate(r.id)}
+                  disabled={issueMut.isPending}
+                  className="rounded-lg bg-brand-900 px-3 py-1 text-[11px] font-bold text-white"
+                >
+                  QR para este recojo
+                </button>
               </div>
-            ) : (
-              <div className="mt-2 grid gap-1 text-xs sm:grid-cols-2">
-                <p>
-                  <strong>Comprador:</strong> {scanResult.datos_paquete.comprador_nombre} (
-                  {scanResult.datos_paquete.comprador_telefono})
-                </p>
-                <p>
-                  <strong>Contenido declarado:</strong> {scanResult.datos_paquete.contenido_declarado}
-                </p>
-                <p>
-                  <strong>Paquete:</strong> {scanResult.package_code}
-                </p>
-                <p>
-                  <strong>Aviso WhatsApp:</strong> {scanResult.notificacion_estado}
-                </p>
-              </div>
-            )}
+            ))}
           </div>
         )}
       </section>

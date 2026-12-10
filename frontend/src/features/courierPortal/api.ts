@@ -52,6 +52,8 @@ export interface CourierDashboard {
     contacto_nombre: string;
     contacto_telefono: string;
     tarifa_repartidor_bs: number;
+    mapa_recojo?: string;
+    mapa_destino?: string;
   }>;
   entregas: Array<{
     id: number;
@@ -77,16 +79,11 @@ export const courierPortalApi = {
       body: JSON.stringify({ phone, code }),
     }),
   dashboard: () => courierFetch<CourierDashboard>("/courier-portal/dashboard"),
-  getIntakeQR: (pickupId: number) =>
-    courierFetch<{
-      ok: boolean;
-      pickup_id: number;
-      codigo: string;
-      destino_paqueteria: string;
-      token: string;
-      qr_data_uri: string;
-      vence: string;
-    }>(`/courier-portal/pickups/${pickupId}/intake-qr`, { method: "POST" }),
+  scanHandover: (token: string) =>
+    courierFetch<{ ok: boolean; codigo?: string; estado?: string; mensaje?: string; mensaje_repartidor?: string }>(
+      "/courier-portal/scan",
+      { method: "POST", body: JSON.stringify({ token }) },
+    ),
   validateQR: (deliveryId: number, token: string) =>
     courierFetch<{ ok: boolean; mensaje: string }>("/courier-portal/deliveries/validate-qr", {
       method: "POST",

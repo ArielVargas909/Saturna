@@ -40,11 +40,20 @@ class Buyer(Base):
 
 
 class IntakeQRToken(Base):
-    """QR de ingreso a paquetería (tipo 1): generado al crear un recojo, escaneado por el encargado."""
+    """QR de entrega en mano que SIEMPRE escanea el repartidor desde su portal.
+
+    purpose:
+    - ingreso: lo genera la paquetería cuando llega el repartidor (pickup_id puede ser nulo: QR de mostrador).
+    - recojo: lo recibe el vendedor por WhatsApp y lo muestra al repartidor al entregarle el paquete.
+    - entrega: lo recibe el cliente (envío inmediato) y lo muestra al repartidor al recibir el paquete.
+    """
 
     __tablename__ = "intake_qr_tokens"
     id: Mapped[int] = mapped_column(primary_key=True)
-    pickup_id: Mapped[int] = mapped_column(ForeignKey("pickups.id"), index=True)
+    pickup_id: Mapped[int | None] = mapped_column(ForeignKey("pickups.id"), index=True, nullable=True)
+    purpose: Mapped[str] = mapped_column(String(16), default="ingreso", server_default="ingreso")
+    issued_by_tenant_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    issued_by_user_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

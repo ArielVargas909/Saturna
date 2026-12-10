@@ -29,6 +29,17 @@ class IntakeScanIn(BaseModel):
     token: str = Field(min_length=6, max_length=200)
 
 
+class IntakeIssueIn(BaseModel):
+    pickup_id: int | None = None
+
+
+@router.post("/intake-qr/issue")
+def partner_issue_intake_qr(data: IntakeIssueIn, db: DB, tenant: CurrentTenant, user: CurrentUser):
+    """La paquetería genera el QR de ingreso cuando llega el repartidor; él lo escanea desde su portal."""
+    _require_partner_ops_flag()
+    return intake_qr.issue_center_qr(db, tenant, user, data.pickup_id)
+
+
 @router.post("/intake-qr/scan")
 def partner_scan_intake_qr(data: IntakeScanIn, db: DB, tenant: CurrentTenant, user: CurrentUser):
     _require_partner_ops_flag()

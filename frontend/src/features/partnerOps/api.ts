@@ -77,7 +77,21 @@ export interface IntakeScanResult {
   };
 }
 
+export interface IntakeIssueResult {
+  ok: boolean;
+  token: string;
+  qr_data_uri: string;
+  pickup_id: number | null;
+  codigo: string;
+  paqueteria: string;
+  vence: string;
+  vence_minutos: number;
+  mensaje: string;
+}
+
 export const partnerOpsApi = {
+  issueIntakeQR: (pickupId?: number) =>
+    api.post<IntakeIssueResult>("/partner-ops/intake-qr/issue", { pickup_id: pickupId ?? null }),
   overview: () => api.get<PartnerOpsOverview>("/partner-ops/overview"),
   scanIntakeQR: (token: string) => api.post<IntakeScanResult>("/partner-ops/intake-qr/scan", { token }),
 };

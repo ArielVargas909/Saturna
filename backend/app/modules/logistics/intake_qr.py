@@ -1,6 +1,11 @@
-"""QR de ingreso a paquetería (tipo 1) y bitácora auditable qr_events para los 3 tipos de QR.
+"""QR de entrega en mano (siempre los escanea el repartidor) y bitácora auditable qr_events.
 
-Al escanear el QR de ingreso en paquetería:
+Flujo (sin ubicación en tiempo real, cada traspaso queda certificado con un QR de uso único):
+- Vendedor → repartidor: el vendedor recibe un QR por WhatsApp al asignarse el repartidor y se lo muestra.
+- Repartidor → paquetería: el encargado GENERA el QR en su panel cuando llega el repartidor.
+- Repartidor → cliente (envío inmediato): el cliente recibe un QR por WhatsApp y se lo muestra al recibir.
+
+Al escanear el QR de ingreso a paquetería:
 1. Valida e invalida atómicamente el token de ingreso.
 2. Muestra en pantalla comprador, teléfono, contenido declarado, peso y vendedor (sin captura manual).
 3. Crea un Package estándar en la tabla existente `packages` y llama al flujo existente `send_arrival`
@@ -28,6 +33,9 @@ from app.modules.packages import service as pkgs
 from app.modules.qr import service as qr_service
 
 INTAKE_QR_TTL_HOURS = 72
+CENTER_QR_TTL_MINUTES = 15
+PURPOSES = ("ingreso", "recojo", "entrega")
+ACTIVE_FOR_INTAKE = ("repartidor_asignado", "recogido", "en_transito_a_paqueteria")
 
 
 def log_qr_event(
@@ -83,24 +91,38 @@ def resolve_destination_tenant(db: Session, name: str) -> Tenant | None:
     return partial[0] if len(partial) == 1 else None
 
 
-def issue_intake_qr(db: Session, pickup_id: int, *, revoke_previous: bool = True) -> tuple[str, object]:
-    """Emite un QR de ingreso de uso único al confirmar un recojo o al enviarlo al repartidor."""
+def issue_intake_qr(
+    db: Session,
+    pickup_id: int | None,
+    *,
+    revoke_previous: bool = True,
+    purpose: str = "ingreso",
+    ttl: timedelta | None = None,
+    tenant_id: int | None = None,
+    user_id: int | None = None,
+) -> tuple[str, object]:
+    """Emite un QR de uso único (ingreso, recojo o entrega) que escaneará el repartidor."""
     now = utcnow()
-    if revoke_previous:
+    if revoke_previous and pickup_id is not None:
         db.execute(
             update(IntakeQRToken)
             .where(
                 IntakeQRToken.pickup_id == pickup_id,
+                IntakeQRToken.purpose == purpose,
                 IntakeQRToken.used_at.is_(None),
                 IntakeQRToken.expires_at > now,
             )
             .values(expires_at=now)
         )
-    token = "ING-" + secrets.token_urlsafe(24)
-    expires = now + timedelta(hours=INTAKE_QR_TTL_HOURS)
+    prefix = {"ingreso": "ING-", "recojo": "RQR-", "entrega": "EQR-"}.get(purpose, "ING-")
+    token = prefix + secrets.token_urlsafe(24)
+    expires = now + (ttl or timedelta(hours=INTAKE_QR_TTL_HOURS))
     db.add(
         IntakeQRToken(
             pickup_id=pickup_id,
+            purpose=purpose,
+            issued_by_tenant_id=tenant_id,
+            issued_by_user_id=user_id,
             token_hash=qr_service.hash_token(token),
             expires_at=expires,
         )
@@ -109,137 +131,183 @@ def issue_intake_qr(db: Session, pickup_id: int, *, revoke_previous: bool = True
     return token, expires
 
 
-def send_intake_qr_to_courier(db: Session, pickup: Pickup, courier) -> tuple[str, object, whatsapp.SendResult]:
-    """Emite y envía la imagen PNG (RGB 8-bit) del QR de ingreso directo al WhatsApp del repartidor."""
+def send_handover_qr(db: Session, pickup: Pickup, *, purpose: str, phone: str, caption: str) -> str:
+    """Envía por WhatsApp (imagen PNG) el QR que el vendedor o el cliente mostrará al repartidor."""
     s = get_settings()
-    token, expires = issue_intake_qr(db, pickup.id, revoke_previous=False)
-    req = pickup.request
-    caption = (
-        f"QR de ingreso a paquetería para {req.code} → {req.destination_center_name}. "
-        f"Muéstralo al encargado al dejar el paquete (uso único). Código: {token}"
-    )
-    img_url = f"{s.public_base_url.rstrip('/')}/logistics/intake-qr/image/{token}.png"
-    res = None
+    token, _ = issue_intake_qr(db, pickup.id, purpose=purpose)
+    full_caption = f"{caption} Código: {token}"
+    sent = None
     if not whatsapp.is_mock():
-        png = qr_service.qr_png_bytes(token)
-        media = whatsapp.upload_media(png)
+        media = whatsapp.upload_media(qr_service.qr_png_bytes(token))
         if media.ok:
-            res = whatsapp.send_image_media(courier.phone, media.message_id, caption)
-    if res is None:
-        res = whatsapp.send_image(courier.phone, img_url, caption)
-    return token, expires, res
+            sent = whatsapp.send_image_media(phone, media.message_id, full_caption)
+    if sent is None:
+        img_url = f"{s.public_base_url.rstrip('/')}/logistics/intake-qr/image/{token}.png"
+        whatsapp.send_image(phone, img_url, full_caption)
+    return token
+
+
+def issue_center_qr(db: Session, tenant: Tenant, user: User, pickup_id: int | None = None) -> dict:
+    """La paquetería genera el QR de ingreso cuando el repartidor llega con el paquete (válido 15 min)."""
+    if not get_settings().feature_intake_qr:
+        raise HTTPException(404, "QR de ingreso desactivado por configuración")
+    code = ""
+    if pickup_id is not None:
+        pickup = db.scalar(select(Pickup).options(selectinload(Pickup.request)).where(Pickup.id == pickup_id))
+        if pickup is None:
+            raise HTTPException(404, "Recojo no encontrado")
+        expected = resolve_destination_tenant(db, pickup.request.destination_center_name)
+        if expected is not None and expected.id != tenant.id:
+            raise HTTPException(403, f"Este recojo va a {expected.name}, no a tu paquetería.")
+        if pickup.intake_qr_validated_at is not None:
+            raise HTTPException(409, "Este recojo ya fue ingresado")
+        code = pickup.request.code
+    token, expires = issue_intake_qr(
+        db,
+        pickup_id,
+        revoke_previous=pickup_id is not None,
+        purpose="ingreso",
+        ttl=timedelta(minutes=CENTER_QR_TTL_MINUTES),
+        tenant_id=tenant.id,
+        user_id=user.id,
+    )
+    return {
+        "ok": True,
+        "token": token,
+        "qr_data_uri": qr_service.qr_data_uri(token),
+        "pickup_id": pickup_id,
+        "codigo": code,
+        "paqueteria": tenant.name,
+        "vence": to_local(expires).strftime("%H:%M"),
+        "vence_minutos": CENTER_QR_TTL_MINUTES,
+        "mensaje": "Pide al repartidor que escanee este QR desde su portal para registrar el ingreso.",
+    }
 
 
 def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> dict:
-    """Escaneado por el encargado de la paquetería al recibir el paquete del repartidor."""
-    if not get_settings().feature_intake_qr:
-        raise HTTPException(404, "QR de ingreso desactivado por configuración")
+    """La paquetería ya no escanea: el QR lo genera ella y lo escanea el repartidor."""
+    raise HTTPException(
+        409,
+        "Ahora el QR de ingreso lo genera la paquetería y lo escanea el repartidor desde su portal. "
+        "Usa el botón 'Generar QR de ingreso' en tu panel.",
+    )
+
+
+def _reject(db: Session, row, pickup_id, actor_phone: str, qr_type: str, reason: str, status: int, msg: str):
+    log_qr_event(
+        db,
+        order_kind="pickup",
+        order_id=pickup_id,
+        package_id=None,
+        qr_type=qr_type,
+        scanned_by_role="repartidor",
+        scanned_by_phone=actor_phone,
+        result="invalido",
+        reason=reason,
+        commit=True,
+    )
+    raise HTTPException(status, msg)
+
+
+def courier_scan(db: Session, courier, raw_token: str) -> dict:
+    """El repartidor escanea el QR del vendedor (recojo), de la paquetería (ingreso) o del cliente (entrega)."""
+    from app.modules.logistics import service as log_svc
+
     token = (raw_token or "").strip()
     if not token:
-        raise HTTPException(422, "Envía el código QR de ingreso")
-
+        raise HTTPException(422, "Escanea o escribe el código QR")
     now = utcnow()
     row = db.scalar(select(IntakeQRToken).where(IntakeQRToken.token_hash == qr_service.hash_token(token)))
     if row is None:
-        log_qr_event(
-            db,
-            order_kind="pickup",
-            order_id=None,
-            package_id=None,
-            qr_type="ingreso",
-            scanned_by_role="paqueteria",
-            scanned_by_id=user.id,
-            scanned_by_phone=user.phone or "",
-            result="invalido",
-            reason="QR de ingreso inexistente o no reconocido",
-            commit=True,
-        )
-        raise HTTPException(404, "QR de ingreso no válido")
-
+        _reject(db, None, None, courier.phone, "desconocido", "QR inexistente", 404, "Este QR no es de Saturna o no es válido.")
+    qr_type = row.purpose or "ingreso"
     if row.used_at is not None:
-        log_qr_event(
-            db,
-            order_kind="pickup",
-            order_id=row.pickup_id,
-            package_id=None,
-            qr_type="ingreso",
-            scanned_by_role="paqueteria",
-            scanned_by_id=user.id,
-            scanned_by_phone=user.phone or "",
-            result="invalido",
-            reason="Este QR de ingreso ya fue utilizado",
-            commit=True,
-        )
-        raise HTTPException(409, "Este QR de ingreso ya fue escaneado")
-
+        _reject(db, row, row.pickup_id, courier.phone, qr_type, "QR ya usado", 409, "Este QR ya fue usado.")
     if row.expires_at <= now:
-        log_qr_event(
-            db,
-            order_kind="pickup",
-            order_id=row.pickup_id,
-            package_id=None,
-            qr_type="ingreso",
-            scanned_by_role="paqueteria",
-            scanned_by_id=user.id,
-            scanned_by_phone=user.phone or "",
-            result="invalido",
-            reason="QR de ingreso expirado",
-            commit=True,
+        msg = "Este QR expiró. Pide que generen uno nuevo." if qr_type == "ingreso" else "Este QR expiró."
+        _reject(db, row, row.pickup_id, courier.phone, qr_type, "QR expirado", 410, msg)
+
+    if qr_type == "ingreso":
+        tenant = db.get(Tenant, row.issued_by_tenant_id) if row.issued_by_tenant_id else None
+        if tenant is None:
+            _reject(db, row, row.pickup_id, courier.phone, qr_type, "QR sin paquetería emisora", 409,
+                    "Este QR de ingreso no fue generado por una paquetería. Pide al encargado que genere uno.")
+        candidates = db.scalars(
+            select(Pickup)
+            .options(selectinload(Pickup.request))
+            .where(
+                Pickup.courier_id == courier.id,
+                Pickup.status.in_(ACTIVE_FOR_INTAKE),
+                Pickup.intake_qr_validated_at.is_(None),
+            )
+            .order_by(Pickup.id)
+        ).all()
+        if row.pickup_id is not None:
+            candidates = [p for p in candidates if p.id == row.pickup_id]
+        candidates = [p for p in candidates if p.request.service_mode != "inmediato"]
+        if not candidates:
+            _reject(db, row, row.pickup_id, courier.phone, qr_type, "Sin recojo activo para esta paquetería", 404,
+                    "No tienes un paquete pendiente de entregar en esta paquetería.")
+        matching = []
+        for p in candidates:
+            expected = resolve_destination_tenant(db, p.request.destination_center_name)
+            if expected is None or expected.id == tenant.id:
+                matching.append(p)
+        if not matching:
+            dest = candidates[0].request.destination_center_name
+            _reject(db, row, candidates[0].id, courier.phone, qr_type, f"Paquetería equivocada (destino {dest})", 403,
+                    f"Este paquete va a {dest}, no a {tenant.name}.")
+        pickup = matching[0]
+        claimed = db.execute(
+            update(IntakeQRToken)
+            .where(IntakeQRToken.id == row.id, IntakeQRToken.used_at.is_(None))
+            .values(used_at=now, used_by_user_id=row.issued_by_user_id, pickup_id=pickup.id)
+            .returning(IntakeQRToken.id)
+        ).first()
+        if claimed is None:
+            db.rollback()
+            raise HTTPException(409, "Este QR ya fue usado.")
+        pickup = db.scalar(
+            select(Pickup)
+            .options(selectinload(Pickup.request).selectinload(PickupRequest.items), selectinload(Pickup.courier))
+            .where(Pickup.id == pickup.id)
         )
-        raise HTTPException(410, "Este QR de ingreso expiró")
+        res = _complete_intake(db, pickup, tenant, row.issued_by_user_id, "repartidor", courier.phone)
+        res["mensaje_repartidor"] = f"¡Listo! Ingreso registrado en {tenant.name}. Ya avisamos al vendedor y a cada comprador."
+        return res
 
-    # Solo la paquetería de destino puede recibir el paquete (si el destino es una paquetería registrada)
-    pending_pickup = db.scalar(
-        select(Pickup).options(selectinload(Pickup.request)).where(Pickup.id == row.pickup_id)
-    )
-    if pending_pickup is not None and pending_pickup.request is not None:
-        expected = resolve_destination_tenant(db, pending_pickup.request.destination_center_name)
-        if expected is not None and expected.id != tenant.id:
-            log_qr_event(
-                db,
-                order_kind="pickup",
-                order_id=row.pickup_id,
-                package_id=None,
-                qr_type="ingreso",
-                scanned_by_role="paqueteria",
-                scanned_by_id=user.id,
-                scanned_by_phone=user.phone or "",
-                result="invalido",
-                reason=f"Paquetería equivocada: el destino es {expected.name}",
-                commit=True,
-            )
-            raise HTTPException(
-                403, f"Este paquete va a {expected.name}. El QR solo puede escanearlo la paquetería de destino."
-            )
-
-    # Invalidación atómica para impedir doble ingreso (y revoca otros tokens del mismo recojo)
+    pickup = db.scalar(select(Pickup).options(selectinload(Pickup.request)).where(Pickup.id == row.pickup_id))
+    if pickup is None or pickup.courier_id != courier.id:
+        _reject(db, row, row.pickup_id, courier.phone, qr_type, "Repartidor no asignado", 403,
+                "Este QR es de un pedido que no está asignado a ti.")
     claimed = db.execute(
         update(IntakeQRToken)
-        .where(IntakeQRToken.id == row.id, IntakeQRToken.used_at.is_(None), IntakeQRToken.expires_at > now)
-        .values(used_at=now, used_by_user_id=user.id)
+        .where(IntakeQRToken.id == row.id, IntakeQRToken.used_at.is_(None))
+        .values(used_at=now)
         .returning(IntakeQRToken.id)
     ).first()
     if claimed is None:
         db.rollback()
-        raise HTTPException(409, "Este QR de ingreso ya fue escaneado")
-    db.execute(
-        update(IntakeQRToken)
-        .where(
-            IntakeQRToken.pickup_id == row.pickup_id,
-            IntakeQRToken.id != row.id,
-            IntakeQRToken.used_at.is_(None),
-        )
-        .values(used_at=now, used_by_user_id=user.id)
+        raise HTTPException(409, "Este QR ya fue usado.")
+    log_qr_event(
+        db,
+        order_kind="pickup",
+        order_id=pickup.id,
+        package_id=None,
+        qr_type=qr_type,
+        scanned_by_role="repartidor",
+        scanned_by_phone=courier.phone,
+        result="valido",
+        reason="Paquete recibido del vendedor" if qr_type == "recojo" else "Paquete entregado al cliente",
     )
+    db.commit()
+    if qr_type == "recojo":
+        return log_svc.mark_picked_up(db, pickup, courier)
+    return log_svc.mark_delivered_to_buyer(db, pickup, courier)
 
-    pickup = db.scalar(
-        select(Pickup)
-        .options(selectinload(Pickup.request).selectinload(PickupRequest.items), selectinload(Pickup.courier))
-        .where(Pickup.id == row.pickup_id)
-    )
-    if pickup is None:
-        db.rollback()
-        raise HTTPException(404, "Recojo asociado no encontrado")
+
+def _complete_intake(db: Session, pickup: Pickup, tenant: Tenant, user_id: int | None, actor_role: str, actor_phone: str) -> dict:
+    now = utcnow()
     req = pickup.request
 
     # Crear 1 Package por cada destinatario registrado en el recojo (soporta lotes multi-comprador)
@@ -297,7 +365,7 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
             pkg.id,
             "INGRESO_QR",
             f"Ingresado vía QR de ingreso ({req.code}) desde vendedor {req.seller_name}.",
-            user.id,
+            user_id,
         )
         if entry["item_obj"] is not None:
             entry["item_obj"].package_id = pkg.id
@@ -308,7 +376,7 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
     pickup.status = "entregado_en_paqueteria"
     pickup.delivered_to_center_at = now
     pickup.intake_qr_validated_at = now
-    pickup.intake_qr_scanned_by_user_id = user.id
+    pickup.intake_qr_scanned_by_user_id = user_id
     req.tenant_id = tenant.id
 
     # Registra comisión de plataforma Bs 3 por recojo (solo visible al Super Usuario)
@@ -338,9 +406,9 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
         order_id=pickup.id,
         package_id=first_pkg.id,
         qr_type="ingreso",
-        scanned_by_role="paqueteria",
-        scanned_by_id=user.id,
-        scanned_by_phone=user.phone or "",
+        scanned_by_role=actor_role,
+        scanned_by_id=user_id,
+        scanned_by_phone=actor_phone,
         result="valido",
         reason=f"Ingreso confirmado en {tenant.name}; {len(created_pairs)} paquete(s) creado(s)",
     )
@@ -350,7 +418,7 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
     created_summary = []
     any_notified = False
     for pkg, entry in created_pairs:
-        notif = notif_service.send_arrival(db, pkg, tenant, user.id)
+        notif = notif_service.send_arrival(db, pkg, tenant, user_id)
         if notif.status in ("sent", "simulated"):
             any_notified = True
         created_summary.append(

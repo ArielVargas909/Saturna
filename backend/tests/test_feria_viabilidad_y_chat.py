@@ -99,18 +99,37 @@ def test_platform_ai_cap_protects_costs(client, monkeypatch):
         assert r["limit_reached"] is True and "asesor" in r["reply"]
 
 
+def _active_courier_headers(client, phone="59176660009"):
+    from app.modules.logistics.models import Courier
+
+    rc = client.post("/logistics/couriers/register", json={
+        "phone": phone, "name": "Rita Mamani", "vehicle_type": "moto",
+        "zones": ["Centro"], "accepted_liability": True})
+    with SessionLocal() as db:
+        db.get(Courier, rc.json()["id"]).status = "activo"
+        db.commit()
+    code = client.post("/courier-portal/auth/request-code", json={"phone": phone}).json()["demo_code"]
+    tok = client.post("/courier-portal/auth/verify-code", json={"phone": phone, "code": code}).json()["access_token"]
+    return rc.json()["id"], {"Authorization": f"Bearer {tok}"}
+
+
 def test_intake_qr_only_for_destination_center(client, monkeypatch):
+    from app.modules.logistics import service as log_svc
+
     _offline(monkeypatch)
     h_sol = make_tenant(client)
     h_luna = make_tenant(client, name="Paquetería Luna", email="b@luna.com")
+    cid, h_courier = _active_courier_headers(client)
     with SessionLocal() as db:
         for m in ("Hola, quiero enviar 3 paquetes", LISTA, "desde mi casa", "confirmo"):
             agent_svc.handle_message(db, "59170007777", m)
         pickup = db.scalars(select(Pickup)).one()
-        token, _ = intake_qr.issue_intake_qr(db, pickup.id)
-    wrong = client.post("/partner-ops/intake-qr/scan", headers=h_luna, json={"token": token})
+        log_svc.assign_pickup_courier(db, pickup.id, cid)
+    luna_qr = client.post("/partner-ops/intake-qr/issue", headers=h_luna, json={}).json()["token"]
+    wrong = client.post("/courier-portal/scan", headers=h_courier, json={"token": luna_qr})
     assert wrong.status_code == 403 and "Paquetería Sol" in wrong.json()["detail"]
-    ok = client.post("/partner-ops/intake-qr/scan", headers=h_sol, json={"token": token})
+    sol_qr = client.post("/partner-ops/intake-qr/issue", headers=h_sol, json={}).json()["token"]
+    ok = client.post("/courier-portal/scan", headers=h_courier, json={"token": sol_qr})
     assert ok.status_code == 200, ok.text
     with SessionLocal() as db:
         assert len(db.scalars(select(Package)).all()) == 3
@@ -201,7 +220,7 @@ def test_courier_gets_portal_link_when_assigned_and_when_asking(client, monkeypa
             pickup_address="Av. Ecuador 1", pickup_zone="Sopocachi", buyer_name="Ana", buyer_phone="71234567")
         whatsapp.SENT_LOG.clear()
         log_svc.assign_pickup_courier(db, pickup.id, courier.id)
-        link = "https://saturna.example/#/courier?tel=76660001"
+        link = "https://saturna.example/r/portal/?tel=76660001"
         assert any(m["type"] == "text" and link in m["text"] for m in whatsapp.SENT_LOG)
         r = agent_svc.handle_message(db, "59176660001", "hola, qué pedidos tengo?")
         assert r["role"] == "courier" and link in r["reply"]
@@ -215,5 +234,4 @@ def test_intake_qr_scanned_in_pickup_scanner_gets_clear_message(client, monkeypa
             agent_svc.handle_message(db, "59170006767", m)
         token, _ = intake_qr.issue_intake_qr(db, db.scalars(select(Pickup)).one().id)
     r = client.post("/qr/validate", headers=h_sol, json={"token": token})
-    assert r.status_code == 422 and "ingreso del repartidor" in r.json()["detail"]
-    assert client.post("/partner-ops/intake-qr/scan", headers=h_sol, json={"token": token}).status_code == 200
+    assert r.status_code == 422 and "lo escanea el repartidor" in r.json()["detail"]

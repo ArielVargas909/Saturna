@@ -16,13 +16,9 @@ export default function CourierPortalPage() {
   const [hint, setHint] = useState("");
   const [qrInputs, setQrInputs] = useState<Record<number, string>>({});
   const [scanDeliveryId, setScanDeliveryId] = useState<number | null>(null);
-  const [intakeQrModal, setIntakeQrModal] = useState<{
-    codigo: string;
-    destino_paqueteria: string;
-    token: string;
-    qr_data_uri: string;
-    vence: string;
-  } | null>(null);
+  const [handoverOpen, setHandoverOpen] = useState(false);
+  const [handoverInput, setHandoverInput] = useState("");
+  const [handoverMsg, setHandoverMsg] = useState("");
 
   const reqMut = useMutation({
     mutationFn: () => courierPortalApi.requestCode(phone),
@@ -56,9 +52,16 @@ export default function CourierPortalPage() {
     },
   });
 
-  const intakeQrMut = useMutation({
-    mutationFn: (pickupId: number) => courierPortalApi.getIntakeQR(pickupId),
-    onSuccess: (res) => setIntakeQrModal(res),
+  // Un solo escáner para los QR de traspaso: el del vendedor (recojo), el que genera la paquetería (ingreso)
+  // y el del cliente (envío inmediato). Hasta que se escanea, el paso no queda registrado.
+  const handoverMut = useMutation({
+    mutationFn: (val: string) => courierPortalApi.scanHandover(val.trim()),
+    onSuccess: (res) => {
+      setHandoverMsg(res.mensaje_repartidor ?? res.mensaje ?? "QR validado");
+      setHandoverInput("");
+      setHandoverOpen(false);
+      qc.invalidateQueries({ queryKey: ["courier-dashboard"] });
+    },
   });
 
   if (!authed) {
@@ -152,28 +155,60 @@ export default function CourierPortalPage() {
           </p>
         </div>
 
-        <ErrorNote error={qrMut.error || intakeQrMut.error} />
+        <ErrorNote error={qrMut.error} />
 
-        {intakeQrModal && (
-          <div className="rounded-2xl border-2 border-cyan-500 bg-white p-4 text-center shadow-md">
-            <div className="flex items-center justify-between text-xs font-bold text-slate-700">
-              <span>QR de ingreso · {intakeQrModal.codigo}</span>
-              <button onClick={() => setIntakeQrModal(null)} className="text-slate-500 underline">
-                Cerrar
-              </button>
+        <section className="rounded-2xl border-2 border-cyan-500 bg-white p-4 shadow-md">
+          <h2 className="text-sm font-bold text-slate-900">Escanear QR de traspaso</h2>
+          <p className="mt-1 text-xs text-slate-500">
+            Al recoger: QR que te muestra el vendedor. En la paquetería: QR que genera el encargado. En envío
+            inmediato: QR del cliente.
+          </p>
+          {handoverOpen && (
+            <div className="mt-3 overflow-hidden rounded-xl border bg-black">
+              <Scanner
+                onScan={(codes) => {
+                  const val = codes[0]?.rawValue?.trim();
+                  if (val && !handoverMut.isPending) handoverMut.mutate(val);
+                }}
+                formats={["qr_code"]}
+                onError={() => undefined}
+                components={{ finder: true }}
+                styles={{ container: { width: "100%" } }}
+              />
             </div>
-            <p className="mt-1 text-xs text-slate-500">
-              Muéstrale este QR al encargado de <strong>{intakeQrModal.destino_paqueteria}</strong>
-            </p>
-            <img
-              src={intakeQrModal.qr_data_uri}
-              alt={`QR ingreso ${intakeQrModal.codigo}`}
-              className="mx-auto my-3 h-52 w-52 rounded-lg border"
+          )}
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                setHandoverMsg("");
+                setHandoverOpen((v) => !v);
+              }}
+              className="rounded-lg bg-cyan-500 px-3 py-2 text-xs font-bold text-brand-900"
+            >
+              {handoverOpen ? "Cerrar cámara" : "📷 Escanear QR"}
+            </button>
+            <input
+              value={handoverInput}
+              onChange={(e) => setHandoverInput(e.target.value)}
+              placeholder="O escribe el código"
+              className="flex-1 rounded-lg border px-2.5 py-1.5 font-mono text-xs"
             />
-            <p className="break-all font-mono text-[11px] text-slate-600">{intakeQrModal.token}</p>
-            <p className="mt-1 text-[11px] text-slate-400">Uso único · Vence {intakeQrModal.vence}</p>
+            <button
+              onClick={() => handoverInput.trim() && handoverMut.mutate(handoverInput)}
+              disabled={handoverMut.isPending}
+              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white"
+            >
+              Validar
+            </button>
           </div>
-        )}
+          <div className="mt-2">
+            <ErrorNote error={handoverMut.error} />
+          </div>
+          {handoverMsg && (
+            <p className="mt-2 rounded-lg bg-emerald-50 p-2 text-xs font-semibold text-emerald-900">{handoverMsg}</p>
+          )}
+        </section>
 
         <section className="space-y-2.5">
           <h2 className="text-sm font-bold text-slate-900">Mis entregas asignadas ({data.entregas.length})</h2>
@@ -250,15 +285,19 @@ export default function CourierPortalPage() {
               <p className="text-slate-600">
                 Vendedor: {p.contacto_nombre} · {p.contacto_telefono}
               </p>
-              {["repartidor_asignado", "recogido", "en_transito_a_paqueteria"].includes(p.estado) && (
-                <button
-                  type="button"
-                  onClick={() => intakeQrMut.mutate(p.id)}
-                  disabled={intakeQrMut.isPending}
-                  className="mt-3 w-full rounded-lg bg-brand-900 py-2 font-bold text-white hover:bg-brand-700"
-                >
-                  Mostrar QR de ingreso a paquetería
-                </button>
+              {(p.mapa_recojo || p.mapa_destino) && (
+                <p className="mt-1 flex gap-3">
+                  {p.mapa_recojo && (
+                    <a href={p.mapa_recojo} target="_blank" rel="noreferrer" className="font-semibold text-cyan-700 underline">
+                      📍 Mapa del recojo
+                    </a>
+                  )}
+                  {p.mapa_destino && (
+                    <a href={p.mapa_destino} target="_blank" rel="noreferrer" className="font-semibold text-cyan-700 underline">
+                      📍 Mapa del destino
+                    </a>
+                  )}
+                </p>
               )}
             </div>
           ))}

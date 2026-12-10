@@ -54,6 +54,22 @@ def _login_superadmin_with_2fa(client):
     return {"Authorization": f"Bearer {ok.json()['access_token']}"}
 
 
+def _courier_headers(client, phone):
+    otp_code = client.post("/courier-portal/auth/request-code", json={"phone": phone}).json()["demo_code"]
+    tok = client.post("/courier-portal/auth/verify-code", json={"phone": phone, "code": otp_code}).json()["access_token"]
+    return {"Authorization": f"Bearer {tok}"}
+
+
+def _active_courier(client, super_headers, phone, name="Repartidor Test"):
+    rc = client.post(
+        "/logistics/couriers/register",
+        json={"phone": phone, "name": name, "vehicle_type": "moto", "zones": ["Centro"], "accepted_liability": True},
+    )
+    cid = rc.json()["id"]
+    client.patch(f"/superadmin/couriers/{cid}", headers=super_headers, json={"status": "activo"})
+    return cid
+
+
 def test_rbac_strict_isolation_across_five_roles(client):
     owner_headers = _register_partner_owner(client)
     super_headers = _login_superadmin_with_2fa(client)
@@ -122,7 +138,7 @@ def test_intake_qr_flow_blocks_manual_close_triggers_arrival_and_logs_qr_events(
     cid = rc.json()["id"]
     client.patch(f"/superadmin/couriers/{cid}", headers=super_headers, json={"status": "activo"})
 
-    # Vendedor registra envío con datos del comprador y contenido declarado -> genera QR de ingreso
+    # Vendedor registra envío con datos del comprador y contenido declarado
     rp = client.post(
         "/logistics/pickups",
         json={
@@ -144,8 +160,7 @@ def test_intake_qr_flow_blocks_manual_close_triggers_arrival_and_logs_qr_events(
     )
     assert rp.status_code == 201, rp.text
     pickup_id = rp.json()["pickup_id"]
-    intake_token = rp.json()["qr_ingreso_token"]
-    assert intake_token.startswith("ING-")
+    assert "qr_ingreso_token" not in rp.json()  # ya no se genera QR al crear el pedido
 
     # Comprador queda persistido en tabla `buyers`
     with SessionLocal() as db:
@@ -174,8 +189,18 @@ def test_intake_qr_flow_blocks_manual_close_triggers_arrival_and_logs_qr_events(
     ov_before = client.get("/superadmin/overview", headers=super_headers).json()
     assert ov_before["summary"]["transit_alerts"] >= 1
 
-    # Encargado de la paquetería escanea el QR de ingreso -> datos aparecen automáticamente + crea Package + dispara aviso
-    scan = client.post("/partner-ops/intake-qr/scan", headers=owner_headers, json={"token": intake_token})
+    # La paquetería ya no escanea: su endpoint antiguo explica el nuevo flujo
+    old = client.post("/partner-ops/intake-qr/scan", headers=owner_headers, json={"token": "ING-cualquiera"})
+    assert old.status_code == 409
+
+    # El encargado GENERA el QR de ingreso y el repartidor lo escanea -> crea Package + dispara aviso
+    issued = client.post("/partner-ops/intake-qr/issue", headers=owner_headers, json={"pickup_id": pickup_id})
+    assert issued.status_code == 200, issued.text
+    intake_token = issued.json()["token"]
+    assert intake_token.startswith("ING-")
+    assert issued.json()["qr_data_uri"].startswith("data:image/png;base64,")
+    courier_h = _courier_headers(client, "59177770002")
+    scan = client.post("/courier-portal/scan", headers=courier_h, json={"token": intake_token})
     assert scan.status_code == 200, scan.text
     sbody = scan.json()
     assert sbody["ok"] is True
@@ -185,7 +210,7 @@ def test_intake_qr_flow_blocks_manual_close_triggers_arrival_and_logs_qr_events(
     assert sbody["package_code"].startswith("SAT-")
 
     # Re-escanear el mismo QR de ingreso falla con 409 y queda en qr_events como invalido
-    again = client.post("/partner-ops/intake-qr/scan", headers=owner_headers, json={"token": intake_token})
+    again = client.post("/courier-portal/scan", headers=courier_h, json={"token": intake_token})
     assert again.status_code == 409
 
     # El paquete existe en `packages` y los eventos quedaron en `qr_events`
@@ -248,29 +273,18 @@ def test_superadmin_economic_reports_and_csv_pdf_export(client):
     assert pdf_res.content.startswith(b"%PDF-1.4")
 
 
-def test_courier_receives_intake_qr_automatically_on_whatsapp_and_portal(client, monkeypatch):
+def test_handover_qrs_seller_shows_center_generates_courier_scans(client, monkeypatch):
+    """El bot ya NO manda QR al repartidor: el vendedor recibe el suyo y la paquetería genera el de ingreso."""
     from app.modules.notifications import whatsapp
 
-    _register_partner_owner(client, email="aliada3@saturna.com", name="Paquetería Miraflores")
+    owner_headers = _register_partner_owner(client, email="aliada3@saturna.com", name="Paquetería Miraflores")
     super_headers = _login_superadmin_with_2fa(client)
     s = get_settings()
     monkeypatch.setattr(s, "llm_api_key", "")
     monkeypatch.setattr(s, "gemini_api_key", "")
     monkeypatch.setattr(s, "whatsapp_token", "")
     monkeypatch.setattr(s, "whatsapp_phone_id", "")
-
-    rc = client.post(
-        "/logistics/couriers/register",
-        json={
-            "phone": "59177770009",
-            "name": "Jorge Luna",
-            "vehicle_type": "moto",
-            "zones": ["Miraflores"],
-            "accepted_liability": True,
-        },
-    )
-    cid = rc.json()["id"]
-    client.patch(f"/superadmin/couriers/{cid}", headers=super_headers, json={"status": "activo"})
+    cid = _active_courier(client, super_headers, "59177770009", "Jorge Luna")
 
     rp = client.post(
         "/logistics/pickups",
@@ -290,32 +304,44 @@ def test_courier_receives_intake_qr_automatically_on_whatsapp_and_portal(client,
 
     whatsapp.SENT_LOG.clear()
     client.post(f"/superadmin/pickups/{pickup_id}/assign", headers=super_headers, json={"courier_id": cid})
-    # Al asignar al repartidor, se envía automáticamente la imagen del QR de ingreso por WhatsApp
-    img_msgs = [m for m in whatsapp.SENT_LOG if m.get("type") == "image" and m.get("to") == "59177770009"]
-    assert len(img_msgs) == 1
-    assert "ING-" in img_msgs[0]["caption"]
+    # Asignar dos veces (doble clic) no duplica mensajes
+    client.post(f"/superadmin/pickups/{pickup_id}/assign", headers=super_headers, json={"courier_id": cid})
+    courier_imgs = [m for m in whatsapp.SENT_LOG if m.get("type") == "image" and m.get("to") == "59177770009"]
+    assert courier_imgs == []
+    seller_imgs = [m for m in whatsapp.SENT_LOG if m.get("type") == "image" and m.get("to") == "59174446666"]
+    assert len(seller_imgs) == 1 and "RQR-" in seller_imgs[0]["caption"]
+    courier_txt = [m for m in whatsapp.SENT_LOG if m.get("type") == "text" and m.get("to") == "59177770009"]
+    assert len(courier_txt) == 1
+    seller_token = seller_imgs[0]["caption"].split("Código: ")[1].strip()
 
-    # El repartidor también puede pedirlo en cualquier momento por el Chat IA de WhatsApp
+    # El repartidor dice que ya tiene el paquete: el bot NO lo da por registrado ni manda QR
     with SessionLocal() as db:
-        reply = agent_svc.handle_message(db, "59177770009", "Ya llegué a la paquetería, dame mi QR de ingreso")
-        assert reply["role"] == "courier"
-        assert "solicitar_qr_ingreso" in reply["tools"]
-        assert any(item["type"] == "image" and str(item.get("token", "")).startswith("ING-") for item in reply["outbox"])
+        reply = agent_svc.handle_message(db, "59177770009", "Tengo el paquete, voy a la paquetería")
+        assert reply["outbox"] == []
+        assert "escane" in reply["reply"].lower()
 
-    # Y también puede abrirlo en pantalla desde el portal /courier
-    otp_code = client.post("/courier-portal/auth/request-code", json={"phone": "59177770009"}).json()["demo_code"]
-    tok = client.post("/courier-portal/auth/verify-code", json={"phone": "59177770009", "code": otp_code}).json()["access_token"]
-    qr_portal = client.post(
-        f"/courier-portal/pickups/{pickup_id}/intake-qr",
-        headers={"Authorization": f"Bearer {tok}"},
-    )
-    assert qr_portal.status_code == 200
-    assert qr_portal.json()["token"].startswith("ING-")
-    assert qr_portal.json()["qr_data_uri"].startswith("data:image/png;base64,")
+    courier_h = _courier_headers(client, "59177770009")
+    picked = client.post("/courier-portal/scan", headers=courier_h, json={"token": seller_token})
+    assert picked.status_code == 200, picked.text
+    assert picked.json()["estado"] == "recogido"
+
+    # Otra paquetería no puede recibirlo
+    other_headers = _register_partner_owner(client, email="otra@saturna.com", name="Paquetería Otra Sur")
+    wrong = client.post("/partner-ops/intake-qr/issue", headers=other_headers, json={})
+    bad = client.post("/courier-portal/scan", headers=courier_h, json={"token": wrong.json()["token"]})
+    assert bad.status_code == 403
+
+    # QR de mostrador (sin elegir pedido) generado por la paquetería correcta
+    issued = client.post("/partner-ops/intake-qr/issue", headers=owner_headers, json={})
+    ok = client.post("/courier-portal/scan", headers=courier_h, json={"token": issued.json()["token"]})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["pickup_status"] in ("entregado_en_paqueteria", "notificado_al_comprador")
 
 
 def test_multi_recipient_pickup_creates_individual_packages_and_notifies_all_buyers(client):
     owner_headers = _register_partner_owner(client, email="aliada_batch@saturna.com", name="Paquetería Illimani Batch")
+    super_headers = _login_superadmin_with_2fa(client)
+    cid = _active_courier(client, super_headers, "59177770011")
 
     # Vendedor registra 1 recojo con 3 paquetes para 3 compradores distintos
     rp = client.post(
@@ -355,10 +381,12 @@ def test_multi_recipient_pickup_creates_individual_packages_and_notifies_all_buy
     )
     assert rp.status_code == 201, rp.text
     assert rp.json()["paquetes_registrados"] == 3
-    intake_token = rp.json()["qr_ingreso_token"]
+    pickup_id = rp.json()["pickup_id"]
+    client.post(f"/superadmin/pickups/{pickup_id}/assign", headers=super_headers, json={"courier_id": cid})
 
-    # Al escanear el QR de ingreso en la paquetería, se crean 3 paquetes separados (uno por comprador)
-    scan = client.post("/partner-ops/intake-qr/scan", headers=owner_headers, json={"token": intake_token})
+    # Al escanear el QR que genera la paquetería, se crean 3 paquetes separados (uno por comprador)
+    intake_token = client.post("/partner-ops/intake-qr/issue", headers=owner_headers, json={}).json()["token"]
+    scan = client.post("/courier-portal/scan", headers=_courier_headers(client, "59177770011"), json={"token": intake_token})
     assert scan.status_code == 200, scan.text
     created = scan.json()["paquetes_creados"]
     assert len(created) == 3

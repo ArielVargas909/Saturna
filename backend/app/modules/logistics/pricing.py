@@ -3,6 +3,7 @@
 Todas las tarifas están en bolivianos (Bs). El tipo de cambio interno (INTERNAL_USD_BOB_RATE)
 jamás se expone al usuario final.
 """
+import math
 import unicodedata
 from datetime import datetime
 from decimal import ROUND_HALF_UP, Decimal
@@ -212,4 +213,41 @@ def quote_delivery(
             "platform_commission_bs": commission_bs,
             "total_bs": total_bs,
         },
+    }
+
+
+# Envío inmediato (vendedor → cliente sin pasar por paquetería): precio por distancia GPS
+IMMEDIATE_INCLUDED_KM = 3.0
+ROAD_FACTOR = 1.3  # la distancia por calle en La Paz es ~30% mayor que en línea recta
+
+
+def haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    r = 6371.0
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = math.radians(lat2 - lat1), math.radians(lng2 - lng1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * r * math.asin(math.sqrt(a))
+
+
+def quote_immediate_delivery(
+    pickup_lat: float | None,
+    pickup_lng: float | None,
+    dest_lat: float | None,
+    dest_lng: float | None,
+    *,
+    vehicle_type: str = "moto",
+    now_utc: datetime | None = None,
+) -> dict:
+    """Precio de entrega que paga el cliente en el envío inmediato, calculado con las dos ubicaciones GPS."""
+    road_km = 0.0
+    if None not in (pickup_lat, pickup_lng, dest_lat, dest_lng):
+        road_km = round(haversine_km(pickup_lat, pickup_lng, dest_lat, dest_lng) * ROAD_FACTOR, 1)
+    extra_km = max(0.0, road_km - IMMEDIATE_INCLUDED_KM)
+    q = quote_delivery(vehicle_type=vehicle_type, zone="", extra_km=extra_km, now_utc=now_utc)
+    return {
+        "distancia_km": road_km,
+        "km_cobrados": round(extra_km, 1),
+        "total_bs": q["desglose_bs"]["total"],
+        "subtotal_repartidor_bs": q["desglose_bs"]["subtotal_entrega_repartidor"],
+        "horario_nocturno": q["horario_nocturno"],
     }

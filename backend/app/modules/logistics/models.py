@@ -156,7 +156,15 @@ class PickupRequest(Base):
     total_bs: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0.00"))
     status: Mapped[str] = mapped_column(
         String(30), default="confirmado", index=True
-    )  # cotizado | confirmado | cancelado
+    )  # cotizado | confirmado | esperando_cliente | cancelado
+    # paqueteria: vendedor → repartidor → paquetería | inmediato: vendedor → repartidor → cliente
+    service_mode: Mapped[str] = mapped_column(String(16), default="paqueteria", server_default="paqueteria")
+    pickup_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    pickup_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    dest_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
+    dest_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
+    delivery_fee_bs: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0.00"), server_default="0")
+    buyer_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     items: Mapped[list["PickupItem"]] = relationship(
         back_populates="request", order_by="PickupItem.id", cascade="all, delete-orphan"

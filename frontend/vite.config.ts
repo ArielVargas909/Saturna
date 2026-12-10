@@ -39,7 +39,8 @@ export default defineConfig(({ mode }) => {
         },
         workbox: {
           // La app carga sin conexión; las llamadas a la API nunca se cachean (datos siempre frescos).
-          navigateFallbackDenylist: [/^\/api/],
+          // /r/... son enlaces cortos (sin "#") para WhatsApp que redirigen al formulario o al portal.
+          navigateFallbackDenylist: [/^\/api/, /\/r\//],
           globPatterns: ["**/*.{js,css,html,svg,png,woff2}"],
         },
       }),

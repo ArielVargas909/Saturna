@@ -1,4 +1,5 @@
 import logging
+import re
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -9,6 +10,7 @@ from app.core.text import title_name
 from app.core.timeutil import utcnow
 from app.models import AIConversation, Package, Tenant, User
 from app.modules.ai_agent import llm, logistics_tools, offline, session_store, state_machine, tools
+from app.modules.logistics import service as log_svc
 from app.modules.logistics.models import Courier, Seller
 from app.modules.tenants import service as tenants
 
@@ -137,6 +139,44 @@ def _fallback_params(db: Session, ctx: tools.Ctx, tenant: Tenant) -> list[str] |
     return [title_name(pkg.buyer_name) or "Cliente", pkg.code, tenant.name]
 
 
+YES_RE = re.compile(r"^\W*(s[ií]|si+|ok|dale|confirmo|acepto|de acuerdo|claro|listo)\b", re.I)
+NO_RE = re.compile(r"^\W*(no|cancela\w*|rechazo|no gracias)\b", re.I)
+
+
+def _direct_reply(db: Session, phone: str, text: str, reply: str, role: str, tenant_scope, session_id) -> dict:
+    s = get_settings()
+    if s.session_isolation_enabled:
+        session_store.append_turn(db, session_id, phone, text, reply)
+    default_t = (
+        db.get(Tenant, tenant_scope)
+        if tenant_scope
+        else db.scalar(select(Tenant).where(Tenant.status == "active").order_by(Tenant.id))
+    )
+    db.add(
+        AIConversation(
+            tenant_id=default_t.id if default_t else None,
+            phone=phone,
+            role=role,
+            user_message=text,
+            reply=reply,
+            tools_used=[],
+        )
+    )
+    db.commit()
+    return {
+        "reply": reply,
+        "outbox": [],
+        "role": role,
+        "tools": [],
+        "mode": "offline",
+        "tenant_id": default_t.id if default_t else None,
+        "package_id": None,
+        "fallback_params": None,
+        "limit_reached": False,
+        "session_id": session_id,
+    }
+
+
 def handle_message(
     db: Session,
     raw_phone: str,
@@ -163,8 +203,26 @@ def handle_message(
     s = get_settings()
     session_id = session_store.resolve_session_id(phone, chat_id)
 
+    # Envío inmediato: el cliente responde SÍ/NO al precio de entrega que le ofrecimos
+    if s.feature_first_mile_pickup:
+        pending = log_svc.find_pending_immediate_for_buyer(db, phone)
+        answer = YES_RE.search(text or "") and "sí" or (NO_RE.search(text or "") and "no")
+        if pending is not None and answer:
+            buyer_reply = log_svc.buyer_answer_immediate(db, pending, accepted=answer == "sí")
+            return _direct_reply(db, phone, text, buyer_reply, "buyer", tenant_scope, session_id)
+
     # Falla 1: si está habilitado el formulario de repartidor, el bot SIEMPRE guía al formulario sin dar de alta
-    if s.courier_form_enabled and s.feature_couriers and logistics_tools.COURIER_APPLY_RE.search(text or ""):
+    is_courier = (
+        db.scalar(select(Courier.id).where(Courier.phone == phone, Courier.status == "activo")) is not None
+    )
+    if (
+        s.courier_form_enabled
+        and s.feature_couriers
+        and not is_courier
+        and logistics_tools.COURIER_APPLY_RE.search(text or "")
+        and not logistics_tools.ORDER_CODE_RE.search(text or "")
+        and "calific" not in (text or "").lower()
+    ):
         form_reply = logistics_tools.courier_application_reply(db, phone)
         if s.session_isolation_enabled:
             session_store.append_turn(db, session_id, phone, text, form_reply)

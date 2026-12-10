@@ -10,24 +10,37 @@ from decimal import Decimal
 
 from fastapi import HTTPException
 from sqlalchemy import select
-from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
-from app.core.timeutil import to_local
 from app.modules.ai_agent import state_machine
-from app.modules.logistics import intake_qr, pricing, qr_delivery
 from app.modules.logistics import partners as partners_svc
+from app.modules.logistics import pricing, qr_delivery
 from app.modules.logistics import service as log_svc
-from app.modules.logistics.models import Courier, Delivery, DeliveryRequest, Pickup, PickupRequest
+from app.modules.logistics.models import Courier, Delivery, DeliveryRequest, Pickup, PickupRequest, Seller
 
 COURIER_APPLY_RE = re.compile(
     r"(quiero ser (?:repartidor|deliver[iy]|courier|motorizado)|"
-    r"ser (?:repartidor|deliver[iy]|courier)|"
-    r"postul\w*.*(?:repartidor|deliver[iy])|"
-    r"trabajar.*(?:repartidor|deliver[iy])|"
-    r"registrarme como (?:repartidor|deliver[iy]))",
+    r"ser (?:repartidor|deliver[iy]|courier|motorizado)|"
+    r"postul\w*.*(?:repartidor|deliver[iy]|motorizado)|"
+    r"trabaj\w*.*(?:repartidor|deliver[iy]|motorizado)|"
+    r"(?:registr\w*|inscrib\w*|unir\w*|sumar\w*|aplicar|formulario|requisitos?|informaci[oó]n|link|enlace)"
+    r"\W+(?:\w+\W+){0,4}?(?:como |de |para )?(?:ser )?(?:repartidor|deliver[iy]|motorizado)(?:es)?\b)",
     re.I,
 )
+LOCATION_RE = re.compile(r"\[UBICACION lat=(-?\d+(?:\.\d+)?) lng=(-?\d+(?:\.\d+)?)\]")
+LATLNG_RE = re.compile(r"(-?\d{1,2}\.\d+)\s*[,; ]\s*(-?\d{1,3}\.\d+)")
+
+
+def parse_latlng(value) -> tuple[float, float] | tuple[None, None]:
+    """Acepta '[UBICACION lat=.. lng=..]', 'lat,lng' o un enlace de Google Maps con coordenadas."""
+    text = str(value or "")
+    m = LOCATION_RE.search(text) or LATLNG_RE.search(text)
+    if not m:
+        return None, None
+    lat, lng = float(m.group(1)), float(m.group(2))
+    if not (-90 <= lat <= 90 and -180 <= lng <= 180):
+        return None, None
+    return lat, lng
 LOGISTICS_INTENT_RE = re.compile(
     r"(recojo a domicilio|solicitar recojo|cotizar recojo|soy vendedor|registrarme como vendedor|"
     r"quiero enviar|mandar (?:un |unos |\d+ )?paquete|enviar (?:un |unos |\d+ )?paquete|"
@@ -96,7 +109,6 @@ def any_logistics_enabled() -> bool:
 
 def courier_application_reply(db, phone: str) -> str:
     """Falla 1: guía al postulante al formulario configurable sin crear registros en base de datos."""
-    s = get_settings()
     existing = db.scalar(select(Courier).where(Courier.phone == phone))
     if existing is not None:
         if existing.status == "pendiente_verificacion":
@@ -105,7 +117,8 @@ def courier_application_reply(db, phone: str) -> str:
             return "Ya estás aprobado y activo como repartidor en Saturna. Escríbeme si quieres ver tus pedidos asignados."
         return "Tu cuenta de repartidor se encuentra suspendida temporalmente. Contacta a soporte para revisión."
     return (
-        f"¡Gracias por tu interés! Para postularte como repartidor, llena este formulario: {s.courier_form_url}. "
+        f"¡Gracias por tu interés! Para postularte como repartidor, llena este formulario: "
+        f"{log_svc.courier_form_short_link()} . "
         "Ahí nos cuentas tus datos y subes tu carnet, tu certificado de antecedentes y la foto de tu vehículo. "
         "Cuando lo envíes, quedas en revisión y te avisamos por aquí si eres aprobado."
     )
@@ -122,20 +135,32 @@ def cotizar_recojo(
     ventana_restringida: bool = False,
     tarifa_paqueteria_bs: float = 0.0,
     entrega_opcional_bs: float = 0.0,
+    modo_servicio: str = "paqueteria",
+    ubicacion_recojo: str = "",
+    ubicacion_cliente: str = "",
 ) -> dict:
     s = get_settings()
     if not s.feature_first_mile_pickup:
         return {"error": "El servicio de recojo a domicilio no está habilitado por ahora."}
-    if s.state_machine_enabled:
-        if not (zona or "").strip():
+    p_lat, p_lng = parse_latlng(ubicacion_recojo)
+    d_lat, d_lng = parse_latlng(ubicacion_cliente)
+    immediate = (modo_servicio or "").strip().lower() == "inmediato"
+    if immediate:
+        if p_lat is None:
             return {
-                "error": "Me falta tu zona o dirección de recojo en La Paz para cotizarte.",
-                "campo_faltante": "zona",
+                "error": "Para cotizar el envío inmediato compárteme tu ubicación GPS (📎 > Ubicación) desde donde recogemos.",
+                "campo_faltante": "ubicacion_recojo",
             }
-        if peso_kg is None or _to_float(peso_kg, 0.0) <= 0:
+        if d_lat is None:
             return {
-                "error": "Me falta el peso del paquete para cotizarte, ¿cuánto pesa más o menos (en kilos)?",
-                "campo_faltante": "peso_kg",
+                "error": "Ahora necesito la ubicación GPS de tu cliente (📎 > Ubicación, marca su casa en el mapa).",
+                "campo_faltante": "ubicacion_cliente",
+            }
+    if s.state_machine_enabled:
+        if not (zona or "").strip() and p_lat is None:
+            return {
+                "error": "Compárteme tu ubicación GPS (📎 > Ubicación) o tu zona en La Paz para cotizarte el recojo.",
+                "campo_faltante": "ubicacion_recojo",
             }
         if not (tipo_vendedor or "").strip():
             return {
@@ -146,6 +171,7 @@ def cotizar_recojo(
         num_items=_to_int(num_articulos, 1), extra_km=_to_float(km_adicionales, 0.0), weight_kg=_to_float(peso_kg, 1.0)
     ):
         return {"error": limit_msg}
+    # La tarifa de la paquetería NO se suma: el vendedor paga exactamente lo cotizado aquí al confirmar
     q = pricing.quote_pickup(
         seller_type=tipo_vendedor or "domicilio_particular",
         zone=zona or "Centro",
@@ -154,19 +180,32 @@ def cotizar_recojo(
         oversized=_to_bool(voluminoso, False),
         num_items=_to_int(num_articulos, 1),
         restricted_window=_to_bool(ventana_restringida, False),
-        center_fee_bs=_to_dec(tarifa_paqueteria_bs),
-        optional_delivery_fee_bs=_to_dec(entrega_opcional_bs),
     )
     # RBAC: vendedor/cliente SOLO recibe el total (jamás comisión ni desglose de paquetería)
-    return {
+    out = {
         "total_bs": q["desglose_bs"]["total"],
         "moneda": "Bs",
         "zona": q["zona"],
         "tipo_vendedor": q["tipo_vendedor"],
-        "peso_kg": q["peso_kg"],
         "cantidad_articulos": q["cantidad_articulos"],
         "nota": "Muestra solo el total del servicio completo en tono boliviano natural, sin desglose interno.",
     }
+    if immediate:
+        dq = pricing.quote_immediate_delivery(p_lat, p_lng, d_lat, d_lng)
+        out.update(
+            {
+                "modo_servicio": "inmediato",
+                "precio_recojo_vendedor_bs": out["total_bs"],
+                "precio_entrega_cliente_bs": dq["total_bs"],
+                "distancia_km": dq["distancia_km"],
+                "nota": (
+                    "Dile al vendedor que su recojo cuesta precio_recojo_vendedor_bs y que a su cliente le "
+                    "escribiremos para ofrecerle la entrega por precio_entrega_cliente_bs (paga al recibir). "
+                    "Pide su confirmación antes de crear el pedido."
+                ),
+            }
+        )
+    return out
 
 
 def cotizar_entrega(
@@ -275,11 +314,29 @@ def crear_pedido_recojo(
     monto_cobro_destino_bs: float = 0.0,
     paquetes: list | str | None = None,
     tarifa_paqueteria_bs: float = 0.0,
+    modo_servicio: str = "paqueteria",
+    ubicacion_recojo: str = "",
+    ubicacion_cliente: str = "",
 ) -> dict:
     if not get_settings().feature_first_mile_pickup:
         return {"error": "El servicio de recojo a domicilio no está habilitado por ahora."}
-    if not (direccion_recojo or "").strip():
-        return {"error": "Indícame tu dirección exacta en La Paz para coordinar el recojo."}
+    p_lat, p_lng = parse_latlng(ubicacion_recojo) if ubicacion_recojo else parse_latlng(direccion_recojo)
+    d_lat, d_lng = parse_latlng(ubicacion_cliente)
+    immediate = (modo_servicio or "").strip().lower() == "inmediato"
+    if not (direccion_recojo or "").strip() and p_lat is None:
+        return {
+            "error": "Compárteme tu ubicación GPS (📎 > Ubicación) para que el repartidor llegue exacto al recojo.",
+            "campo_faltante": "ubicacion_recojo",
+        }
+    if not (direccion_recojo or "").strip() or LOCATION_RE.search(direccion_recojo or ""):
+        direccion_recojo = "Ubicación GPS compartida"
+    if not immediate and not (paqueteria_destino or "").strip() and not str(partner_center_id or "").strip():
+        seller = ctx.db.scalar(select(Seller).where(Seller.phone == ctx.phone))
+        if seller is None or not (seller.trusted_center_name or "").strip():
+            return {
+                "error": "¿A qué paquetería llevamos tus paquetes? Dime el nombre o te recomiendo una aliada.",
+                "campo_faltante": "paqueteria_destino",
+            }
     parsed_items: list[dict] = []
     if isinstance(paquetes, str) and paquetes.strip():
         try:
@@ -314,11 +371,13 @@ def crear_pedido_recojo(
             buyer_zone=comprador_zona,
             buyer_address=comprador_direccion,
             declared_content=contenido or descripcion,
-            cod_on_delivery=_to_bool(cobro_destino, False),
-            cod_amount_bs=_to_dec(monto_cobro_destino_bs),
             items=parsed_items,
-            center_fee_bs=_to_dec(tarifa_paqueteria_bs),
             tenant_id=ctx.tenant_id or ctx.tenant_scope,
+            service_mode="inmediato" if immediate else "paqueteria",
+            pickup_lat=p_lat,
+            pickup_lng=p_lng,
+            dest_lat=d_lat,
+            dest_lng=d_lng,
         )
     except HTTPException as exc:
         return {"error": str(exc.detail)}
@@ -330,10 +389,18 @@ def crear_pedido_recojo(
         "paqueteria_destino": req.destination_center_name,
         "paquetes_registrados": quote.get("paquetes_registrados", req.num_items),
         "total_bs": quote["desglose_bs"]["total"],
-        "nota": "Pedido confirmado con todos los destinatarios. Enseguida asignamos un repartidor verificado.",
+        "nota": (
+            "Usa EXACTAMENTE este total_bs (es el mismo de la cotización). Enseguida asignamos un repartidor; "
+            "cuando se asigne, el vendedor recibirá un QR para mostrárselo al entregarle el paquete."
+        ),
     }
-    if quote.get("qr_ingreso_token"):
-        out["qr_ingreso_token"] = quote["qr_ingreso_token"]
+    if immediate:
+        out["modo_servicio"] = "inmediato"
+        out["precio_entrega_cliente_bs"] = float(req.delivery_fee_bs)
+        out["nota"] = (
+            "Recojo registrado. Ya le escribimos al cliente con el precio de entrega; cuando confirme, asignamos "
+            "repartidor y le avisamos al vendedor. Aún NO está confirmado por el cliente."
+        )
     return out
 
 
@@ -460,51 +527,13 @@ def ver_mi_pedido_asignado(ctx) -> dict:
 
 
 def solicitar_qr_ingreso(ctx, pedido_id: int = 0) -> dict:
-    """Envía por WhatsApp la imagen del QR de ingreso a paquetería para el recojo activo del repartidor."""
-    s = get_settings()
-    if not (s.feature_couriers and s.feature_intake_qr) or ctx.role != "courier":
-        return {"error": "Solo el repartidor asignado puede pedir el QR de ingreso a paquetería."}
-    courier = ctx.db.scalar(select(Courier).where(Courier.phone == ctx.phone))
-    if courier is None:
-        return {"error": "No estás registrado como repartidor."}
-    pid = _to_int(pedido_id, 0)
-    pickup = None
-    if pid > 0:
-        pickup = ctx.db.scalar(
-            select(Pickup)
-            .options(selectinload(Pickup.request))
-            .where(Pickup.id == pid, Pickup.courier_id == courier.id)
-        )
-    if pickup is None:
-        pickup = ctx.db.scalar(
-            select(Pickup)
-            .options(selectinload(Pickup.request))
-            .where(
-                Pickup.courier_id == courier.id,
-                Pickup.status.in_(log_svc.ACTIVE_PICKUP_STATES),
-                Pickup.intake_qr_validated_at.is_(None),
-            )
-            .order_by(Pickup.id.desc())
-        )
-    if pickup is None:
-        return {"error": "No tienes ningún recojo pendiente de ingresar a paquetería en este momento."}
-
-    token, expires = intake_qr.issue_intake_qr(ctx.db, pickup.id, revoke_previous=False)
-    req = pickup.request
-    url = f"{s.public_base_url.rstrip('/')}/logistics/intake-qr/image/{token}.png"
-    caption = (
-        f"QR de ingreso a paquetería {req.code} → {req.destination_center_name}. "
-        f"Muéstralo al encargado para que lo escanee (uso único). Código: {token}"
-    )
-    ctx.outbox.append({"type": "image", "url": url, "token": token, "caption": caption})
+    """El bot ya NO genera QR para el repartidor: lo genera la paquetería y él lo escanea desde su portal."""
     return {
-        "ok": True,
-        "pickup_id": pickup.id,
-        "codigo": req.code,
-        "destino_paqueteria": req.destination_center_name,
-        "vence": to_local(expires).strftime("%d/%m/%Y %H:%M"),
-        "codigo_qr": token,
-        "nota": "Ya te envié la imagen del QR de ingreso por WhatsApp; muéstraselo al encargado al dejar el paquete.",
+        "ok": False,
+        "instruccion": (
+            "El QR de ingreso lo genera el encargado de la paquetería cuando llegas. Pídeselo y escanéalo "
+            f"desde tu portal: {log_svc.courier_portal_link(ctx.phone)}"
+        ),
     }
 
 
@@ -699,8 +728,13 @@ LOGISTICS_SCHEMAS = {
                 "voluminoso": {"type": "boolean"},
                 "num_articulos": {"type": "integer"},
                 "ventana_restringida": {"type": "boolean"},
-                "tarifa_paqueteria_bs": {"type": "number"},
-                "entrega_opcional_bs": {"type": "number"},
+                "modo_servicio": {
+                    "type": "string",
+                    "enum": ["paqueteria", "inmediato"],
+                    "description": "paqueteria (lo dejamos en una paquetería) o inmediato (directo del vendedor al cliente).",
+                },
+                "ubicacion_recojo": {"type": "string", "description": "'lat,lng' de la ubicación GPS del vendedor."},
+                "ubicacion_cliente": {"type": "string", "description": "'lat,lng' del cliente (solo envío inmediato)."},
             },
         },
     ),
@@ -743,54 +777,40 @@ LOGISTICS_SCHEMAS = {
         },
     ),
     "crear_pedido_recojo": (
-        "Confirma un pedido de recojo a domicilio del vendedor tras mostrarle el desglose completo.",
+        "Confirma un pedido de recojo del vendedor (usa los mismos datos con los que cotizaste).",
         {
             "type": "object",
             "properties": {
                 "nombre_vendedor": {"type": "string"},
-                "direccion_recojo": {"type": "string"},
+                "direccion_recojo": {"type": "string", "description": "Referencia de la dirección (opcional si hay GPS)."},
+                "ubicacion_recojo": {"type": "string", "description": "'lat,lng' de la ubicación GPS del vendedor."},
                 "zona": {"type": "string"},
                 "tipo_vendedor": {"type": "string", "enum": ["local_comercial", "domicilio_particular"]},
                 "km_adicionales": {"type": "number"},
-                "peso_kg": {"type": "number"},
-                "voluminoso": {"type": "boolean"},
                 "num_articulos": {"type": "integer"},
-                "ventana_restringida": {"type": "boolean"},
                 "horario": {"type": "string"},
-                "paqueteria_destino": {"type": "string"},
-                "partner_center_id": {"type": "integer"},
-                "descripcion": {"type": "string"},
-                "comprador_nombre": {"type": "string"},
-                "comprador_telefono": {"type": "string"},
-                "comprador_zona": {"type": "string"},
-                "comprador_direccion": {"type": "string"},
-                "contenido": {"type": "string"},
-                "cobro_destino": {"type": "boolean"},
-                "monto_cobro_destino_bs": {"type": "number"},
+                "modo_servicio": {"type": "string", "enum": ["paqueteria", "inmediato"]},
+                "paqueteria_destino": {
+                    "type": "string",
+                    "description": "Nombre EXACTO de la paquetería elegida (obligatorio si modo_servicio=paqueteria).",
+                },
+                "partner_center_id": {"type": "integer", "description": "id de la aliada si salió de recomendar_paqueteria."},
+                "ubicacion_cliente": {"type": "string", "description": "'lat,lng' del cliente (solo envío inmediato)."},
                 "paquetes": {
                     "type": "array",
-                    "description": (
-                        "Lista de TODOS los paquetes/compradores incluidos en este recojo (obligatorio cuando hay "
-                        "2 o más compradores distintos)."
-                    ),
+                    "description": "Un elemento por cliente: SOLO nombre, teléfono y qué contiene el paquete.",
                     "items": {
                         "type": "object",
                         "properties": {
                             "comprador_nombre": {"type": "string"},
                             "comprador_telefono": {"type": "string"},
-                            "comprador_zona": {"type": "string"},
-                            "comprador_direccion": {"type": "string"},
                             "contenido": {"type": "string"},
-                            "peso_kg": {"type": "number"},
-                            "cobro_destino": {"type": "boolean"},
-                            "monto_cobro_destino_bs": {"type": "number"},
                         },
-                        "required": ["comprador_nombre", "comprador_telefono"],
+                        "required": ["comprador_nombre", "comprador_telefono", "contenido"],
                     },
                 },
-                "tarifa_paqueteria_bs": {"type": "number"},
             },
-            "required": ["direccion_recojo"],
+            "required": ["paquetes"],
         },
     ),
     "crear_pedido_entrega": (
@@ -917,10 +937,6 @@ LOGISTICS_SCHEMAS = {
         "Muestra los pedidos asignados al repartidor (oculta datos de contacto tras entrega).",
         {"type": "object", "properties": {}},
     ),
-    "solicitar_qr_ingreso": (
-        "Envía por WhatsApp la imagen PNG del QR de ingreso a paquetería para que el encargado lo escanee al recibir el paquete.",
-        {"type": "object", "properties": {"pedido_id": {"type": "integer"}}},
-    ),
 }
 
 
@@ -930,8 +946,6 @@ def allowed_logistics_tools(role: str) -> list[str]:
     if role == "courier":
         if s.feature_couriers:
             out.extend(["ver_mi_pedido_asignado", "registrar_evidencia", "adjuntar_documento_repartidor", "consultar_estado"])
-        if s.feature_couriers and s.feature_intake_qr:
-            out.append("solicitar_qr_ingreso")
         if s.feature_last_mile_delivery:
             out.extend(["validar_qr", "validar_pin"])
         return out
@@ -969,29 +983,43 @@ def logistics_prompt_addon(role: str) -> str:
     return (
         "\nCapas adicionales de logística (La Paz, Bolivia):\n"
         "- Habla natural en español boliviano cercano, sin menús numéricos ni formularios robóticos "
-        "(ej: 'Ya pues, te sale Bs 27 en total, ¿lo agendamos?').\n"
+        "(ej: 'Ya pues, te sale Bs 16 en total, ¿lo agendamos?').\n"
         "- Nunca inventes precios, tarifas ni paqueterías: usa SIEMPRE cotizar_recojo, "
         "cotizar_entrega o recomendar_paqueteria.\n"
-        "- Al registrar un envío del vendedor, extrae comprador, teléfono, zona, contenido, "
-        "peso y cobro en destino de su mensaje natural; "
-        "si falta algún dato, pregunta solo lo que falta.\n"
-        "- MÚLTIPLES PAQUETES/DESTINATARIOS: si el vendedor envía varios paquetes para personas distintas "
-        "en un mismo recojo, SIEMPRE pásalos TODOS dentro de la lista `paquetes` de `crear_pedido_recojo` "
-        "(uno por cada comprador con su nombre y teléfono). Jamás omitas destinatarios ni pongas solo el primero.\n"
+        "- DATOS QUE PIDES AL VENDEDOR (y NADA más): por cada cliente solo su NOMBRE, su TELÉFONO y QUÉ CONTIENE "
+        "el paquete. NO pidas dirección ni zona del cliente, NI cobro en destino, NI peso (salvo que el vendedor "
+        "diga que es muy grande o pesado). Del vendedor pide su ubicación GPS (que la comparta con 📎 > Ubicación) "
+        "si aún no la tienes.\n"
+        "- Los mensajes '[UBICACION lat=.. lng=..]' son ubicaciones GPS compartidas por WhatsApp. Pásalas a las "
+        "tools como 'lat,lng' en ubicacion_recojo (la del vendedor) o ubicacion_cliente (la del cliente).\n"
+        "- Hay DOS modos: 'paqueteria' (por defecto: recogemos y lo dejamos en una paquetería donde el cliente "
+        "retira) e 'inmediato' (si el vendedor pide envío inmediato/directo al cliente). En modo inmediato pide "
+        "además la ubicación GPS del cliente, cotiza con modo_servicio='inmediato', dile al vendedor el precio de "
+        "su recojo y que al cliente le escribiremos con el precio de la entrega para que confirme; espera el 'sí' "
+        "del vendedor antes de crear_pedido_recojo.\n"
+        "- En modo paquetería, la paquetería de destino es obligatoria: si el vendedor eligió una (o aceptó tu "
+        "recomendación), pásala SIEMPRE en paqueteria_destino (y partner_center_id si lo tienes).\n"
+        "- PRECIO: el total que confirmas debe ser EXACTAMENTE el que cotizaste. Llama a crear_pedido_recojo con los "
+        "mismos datos de la cotización y muestra el total_bs que devuelve; no sumes nada.\n"
+        "- MÚLTIPLES CLIENTES: pásalos TODOS en la lista `paquetes` de `crear_pedido_recojo` "
+        "(uno por cliente). Jamás omitas destinatarios.\n"
+        "- QR: el bot NUNCA genera ni envía QR al repartidor. El vendedor recibe un QR cuando se asigna el repartidor "
+        "y se lo muestra al entregar el paquete; en la paquetería el ENCARGADO genera el QR de ingreso cuando llega "
+        "el repartidor; en envío inmediato el cliente recibe su QR. El repartidor escanea todos desde su portal.\n"
+        "- NUNCA digas que un paquete fue recogido, ingresado o entregado solo porque el repartidor lo dice: eso se "
+        "confirma únicamente cuando escanea el QR. Si avisa que ya llegó o entregó, recuérdale escanear el QR "
+        "en su portal (link_portal de ver_mi_pedido_asignado) y usa ver_mi_pedido_asignado para ver el estado real.\n"
         "- REGLA DE ORO DE INFORMACIÓN SENSIBLE: NUNCA reveles comisiones de la plataforma, cuánto cobra la paquetería, "
-        "desglose de paquetería, precios de otras aliadas ni ingresos de la plataforma. "
-        "Al vendedor y cliente muéstrales SOLO el TOTAL a pagar (o 'sin costo adicional' si retira en mostrador).\n"
+        "precios de otras aliadas ni ingresos de la plataforma. Al vendedor y cliente muéstrales SOLO el TOTAL.\n"
         "- Si preguntan '¿cuánto gana la plataforma conmigo?', responde: 'Esa información es interna, pero puedo ayudarte "
         "con el estado de tu envío o cotizar un nuevo recojo'.\n"
-        "- Si preguntan '¿cuánto es de paquetería?', responde: 'El total incluye todo el servicio puerta a puerta; "
-        "el detalle interno lo maneja la paquetería directamente contigo si lo necesitas'.\n"
+        "- Si alguien quiere ser repartidor, NO le des el registro de paquetería: el formulario de repartidor lo envía "
+        "el sistema automáticamente.\n"
         "- Si el usuario cambia de opinión a mitad del chat, recalcula llamando de nuevo a la tool.\n"
-        "- Si el repartidor pide su QR de ingreso o avisa que llegó a la paquetería para dejar un paquete, "
-        "llama a solicitar_qr_ingreso para enviarle la imagen del QR por WhatsApp.\n"
         "- Si el backend devuelve error, explícalo con naturalidad sin códigos técnicos.\n"
         "- Nunca menciones tipo de cambio USD ni márgenes internos.\n"
         "- Si hablas con un REPARTIDOR sobre sus pedidos, incluye siempre el enlace `link_portal` que devuelve "
-        "ver_mi_pedido_asignado: ahí ve el estado, genera el QR de ingreso y escanea el QR del cliente.\n"
+        "ver_mi_pedido_asignado: ahí ve el estado y escanea los QR.\n"
         f"- Rol detectado del interlocutor: {role}."
     )
 
@@ -1036,15 +1064,15 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
             return f"Foto de evidencia registrada para {r['codigo']}. Estado actualizado: {r['estado']}.", used
 
         if re.search(
-            r"qr.*ingreso|dame.*qr|mi qr|llegu[eé].*paqueter|dejar.*paquete|entregar.*paqueter|en la paqueter",
+            r"qr|llegu[eé]|dejar.*paquete|entregu[eé]|entregad|en la paqueter|tengo el paquete|recog[ií]",
             t,
         ):
-            r = call("solicitar_qr_ingreso")
-            if "error" in r:
-                return r["error"], used
+            link = log_svc.courier_portal_link(ctx.phone)
             return (
-                f"¡Listo! Ya te envié la imagen de tu QR de ingreso para {r['codigo']} "
-                f"(destino: {r['destino_paqueteria']}). Muéstraselo al encargado para que lo escanee."
+                "Recuerda: cada traspaso se confirma escaneando un QR desde tu portal. Al recoger, escanea el QR "
+                "que te muestra el vendedor; en la paquetería pide al encargado que genere el QR de ingreso y "
+                "escanéalo; en envío inmediato escanea el QR del cliente. Hasta que escanees, el paso no queda "
+                f"registrado. Tu portal: {link}"
             ), used
 
         if re.search(r"\bpin\b", t) and (m_pin := PIN_RE.search(text)):
