@@ -181,6 +181,7 @@ export default function SuperAdminPage() {
   }
 
   const data = ovQ.data!;
+  const prepaid = data.summary.billing_mode !== "comision";
   const report = repQ.data;
   const eligible = data.couriers.filter((c) => c.eligible);
 
@@ -241,8 +242,23 @@ export default function SuperAdminPage() {
 
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="rounded-2xl border border-slate-200 bg-white p-4">
-            <p className="text-xs text-slate-500">Comisiones acumuladas</p>
-            <p className="mt-1 text-2xl font-black text-emerald-700">Bs {data.summary.total_commission_bs.toFixed(2)}</p>
+            {prepaid ? (
+              <>
+                <p className="text-xs text-slate-500">Ingresos Saturna (créditos + entregas)</p>
+                <p className="mt-1 text-2xl font-black text-emerald-700">
+                  Bs {((data.summary.credit_sales_bs ?? 0) + data.summary.total_commission_bs).toFixed(2)}
+                </p>
+                <p className="text-[11px] text-slate-400">
+                  Créditos Bs {(data.summary.credit_sales_bs ?? 0).toFixed(2)} · Comisión entrega Bs{" "}
+                  {data.summary.total_commission_bs.toFixed(2)}
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-xs text-slate-500">Comisiones acumuladas</p>
+                <p className="mt-1 text-2xl font-black text-emerald-700">Bs {data.summary.total_commission_bs.toFixed(2)}</p>
+              </>
+            )}
           </div>
           <div className="rounded-2xl border border-slate-200 bg-white p-4">
             <p className="text-xs text-slate-500">Recojos / Entregas</p>
@@ -288,7 +304,7 @@ export default function SuperAdminPage() {
 
         <SellerCreditsPanel />
 
-        <SettlementsPanel />
+        <SettlementsPanel prepaid={prepaid} />
 
         <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
           {(
@@ -350,12 +366,28 @@ export default function SuperAdminPage() {
               <>
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <p className="text-xs text-slate-500">Comisiones ({report.periodo})</p>
-                    <p className="text-xl font-black text-emerald-700">Bs {report.resumen.comisiones_total_bs.toFixed(2)}</p>
-                    <p className="text-[11px] text-slate-400">
-                      Recojo Bs {report.resumen.comisiones_recojo_bs.toFixed(2)} · Entrega Bs{" "}
-                      {report.resumen.comisiones_entrega_bs.toFixed(2)}
-                    </p>
+                    {report.resumen.modo_cobro === "prepago" ? (
+                      <>
+                        <p className="text-xs text-slate-500">Ingresos Saturna ({report.periodo})</p>
+                        <p className="text-xl font-black text-emerald-700">
+                          Bs {(report.resumen.ingresos_saturna_bs ?? 0).toFixed(2)}
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          Créditos vendidos Bs {(report.resumen.creditos_vendidos_bs ?? 0).toFixed(2)} · Comisión entrega Bs{" "}
+                          {report.resumen.comisiones_entrega_bs.toFixed(2)} · {report.resumen.creditos_usados ?? 0} paquetes
+                          enviados
+                        </p>
+                      </>
+                    ) : (
+                      <>
+                        <p className="text-xs text-slate-500">Comisiones ({report.periodo})</p>
+                        <p className="text-xl font-black text-emerald-700">Bs {report.resumen.comisiones_total_bs.toFixed(2)}</p>
+                        <p className="text-[11px] text-slate-400">
+                          Recojo Bs {report.resumen.comisiones_recojo_bs.toFixed(2)} · Entrega Bs{" "}
+                          {report.resumen.comisiones_entrega_bs.toFixed(2)}
+                        </p>
+                      </>
+                    )}
                   </div>
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
                     <p className="text-xs text-slate-500">Volumen pedidos</p>
@@ -370,7 +402,13 @@ export default function SuperAdminPage() {
                   </div>
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
                     <p className="text-xs text-slate-500">Ref. interna USD ({report.resumen.tipo_cambio_interno_ref})</p>
-                    <p className="text-xl font-black text-slate-700">USD {report.resumen.comisiones_total_usd_ref.toFixed(2)}</p>
+                    <p className="text-xl font-black text-slate-700">
+                      USD{" "}
+                      {(report.resumen.modo_cobro === "prepago"
+                        ? (report.resumen.ingresos_saturna_usd_ref ?? 0)
+                        : report.resumen.comisiones_total_usd_ref
+                      ).toFixed(2)}
+                    </p>
                   </div>
                 </div>
 

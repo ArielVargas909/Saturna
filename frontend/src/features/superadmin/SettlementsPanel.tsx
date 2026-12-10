@@ -5,7 +5,7 @@ import { superAdminApi } from "./api";
 
 // Liquidación con repartidores: el repartidor se queda con el efectivo y debe la comisión de Saturna;
 // lo cobrado por QR entra a Saturna, que le debe su parte. Aquí se registran los pagos recibidos.
-export default function SettlementsPanel() {
+export default function SettlementsPanel({ prepaid = false }: { prepaid?: boolean }) {
   const qc = useQueryClient();
   const [amounts, setAmounts] = useState<Record<number, string>>({});
   const q = useQuery({ queryKey: ["courier-balances"], queryFn: superAdminApi.courierBalances, refetchInterval: 20000 });
@@ -18,12 +18,17 @@ export default function SettlementsPanel() {
     },
   });
   const rows = q.data?.repartidores ?? [];
+  // En prepago el repartidor cobra solo su tarifa: no debe comisión. El panel solo aparece si queda
+  // algún saldo pendiente (pagos por QR que Saturna debe pasarle, o deudas del modelo anterior).
+  const pending = rows.filter((r) => Math.abs(r.deuda_bs) > 0.009);
+  if (prepaid && pending.length === 0) return null;
 
   return (
     <div className="rounded-2xl border border-slate-200 bg-white p-4 text-sm">
       <p className="text-xs text-slate-500">
-        Liquidación con repartidores · límite de deuda Bs {(q.data?.limite_bs ?? 0).toFixed(2)} (si lo pasan, no
-        reciben pedidos)
+        {prepaid
+          ? "Saldos pendientes con repartidores (cobros por QR que Saturna debe pasarles o deudas anteriores)"
+          : `Liquidación con repartidores · límite de deuda Bs ${(q.data?.limite_bs ?? 0).toFixed(2)} (si lo pasan, no reciben pedidos)`}
       </p>
       <ErrorNote error={q.error || pay.error} />
       {rows.length === 0 ? (
@@ -42,7 +47,7 @@ export default function SettlementsPanel() {
               </tr>
             </thead>
             <tbody className="divide-y">
-              {rows.map((r) => (
+              {(prepaid ? pending : rows).map((r) => (
                 <tr key={r.courier_id}>
                   <td className="py-1.5 pr-2 font-semibold">
                     {r.nombre} <span className="font-normal text-slate-400">{r.telefono}</span>

@@ -137,6 +137,8 @@ def superadmin_overview(db: DB, _admin: CurrentSuperAdmin):
             "open_incidents": sum(1 for i in incidents if i.status == "abierto"),
             "transit_alerts": len(transit_alerts),
             "total_commission_bs": round(sum(float(c.commission_bs) for c in commissions), 2),
+            "billing_mode": "prepago" if credits.prepaid_mode() else "comision",
+            "credit_sales_bs": round(sum(float(v["comprado_bs"]) for v in credits.all_balances(db)), 2),
         },
         "transit_alerts": transit_alerts,
         "cobros": service.payments_summary(db),

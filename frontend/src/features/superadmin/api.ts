@@ -43,6 +43,8 @@ export interface SuperAdminOverview {
     open_incidents: number;
     transit_alerts: number;
     total_commission_bs: number;
+    billing_mode?: "prepago" | "comision";
+    credit_sales_bs?: number;
   };
   cobros?: {
     efectivo_bs: number;
@@ -146,6 +148,12 @@ export interface EconomicReport {
   hasta_bo: string;
   moneda: string;
   resumen: {
+    modo_cobro?: "prepago" | "comision";
+    creditos_vendidos_bs?: number;
+    creditos_usados?: number;
+    creditos_usados_bs?: number;
+    ingresos_saturna_bs?: number;
+    ingresos_saturna_usd_ref?: number;
     comisiones_recojo_bs: number;
     comisiones_entrega_bs: number;
     comisiones_total_bs: number;

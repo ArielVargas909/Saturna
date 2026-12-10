@@ -275,3 +275,91 @@ def quote_immediate_delivery(
         "subtotal_repartidor_bs": q["desglose_bs"]["subtotal_entrega_repartidor"],
         "horario_nocturno": q["horario_nocturno"],
     }
+
+
+def _bs(x: float) -> str:
+    return f"Bs {x:.2f}"
+
+
+def full_price_summary(
+    *,
+    pickup_bs: float,
+    num_items: int = 1,
+    immediate: bool = False,
+    delivery_bs: float | None = None,
+    credits_used: int | None = None,
+    credits_left: int | None = None,
+    seller_name: str = "",
+) -> dict:
+    """Precio TOTAL del envío completo (recojo + servicio Saturna + entrega), con desglose para vendedor y cliente.
+
+    - Recojo: lo paga el vendedor al repartidor.
+    - Servicio Saturna: en prepago se descuenta en créditos (1 crédito = 1 paquete); en modo comisión ya va dentro
+      del recojo.
+    - Entrega: en envío inmediato la paga el cliente al recibir; en modo paquetería es opcional (si el cliente pide
+      que se la lleven a casa) y se muestra como referencia por paquete.
+    """
+    from app.core.config import get_settings
+
+    s = get_settings()
+    n = max(1, int(num_items or 1))
+    prepaid = prepaid_mode()
+    if credits_used is None:
+        extra = int(s.immediate_delivery_credits or 0) if immediate else 0
+        credits_used = n + extra if prepaid else 0
+    service_bs = round(credits_used * float(s.credit_price_bs), 2) if prepaid else 0.0
+    if delivery_bs is None:
+        if immediate:
+            delivery_bs = 0.0
+        else:
+            delivery_bs = quote_delivery(vehicle_type="moto", zone="Centro", is_night=False)["desglose_bs"]["total"]
+    delivery_total_bs = round(float(delivery_bs) * (1 if immediate else n), 2)
+    seller_pays_bs = round(float(pickup_bs) + service_bs, 2)
+    total_bs = round(seller_pays_bs + delivery_total_bs, 2)
+    per_package_bs = round(total_bs / n, 2)
+    who = seller_name or "tu vendedor"
+
+    lines = [f"💰 Precio total de tu envío ({n} paquete{'s' if n > 1 else ''}):"]
+    lines.append(f"• Recojo (le pagas al repartidor, efectivo o QR): {_bs(float(pickup_bs))}")
+    if prepaid:
+        saldo = f"; te quedan {credits_left}" if credits_left is not None else ""
+        extra_txt = " (incluye 1 extra por envío inmediato)" if immediate and credits_used > n else ""
+        lines.append(
+            f"• Servicio Saturna: {credits_used} crédito{'s' if credits_used != 1 else ''}{extra_txt} × "
+            f"{_bs(float(s.credit_price_bs))} = {_bs(service_bs)} (se descuenta de tus créditos prepagados{saldo})"
+        )
+    else:
+        lines.append("• Servicio Saturna: ya incluido en el recojo")
+    if immediate:
+        lines.append(f"• Entrega a tu cliente: {_bs(float(delivery_bs))} (la paga tu cliente al recibir)")
+    else:
+        lines.append(
+            f"• Entrega a domicilio desde la paquetería: aprox. {_bs(float(delivery_bs))} por paquete, la paga tu "
+            "cliente solo si pide que se la lleven (si la recoge en la paquetería no paga nada más)"
+        )
+    puerta = "" if immediate else " puerta a puerta"
+    lines.append(
+        f"🧾 Total{puerta}: {_bs(total_bs)} → {_bs(per_package_bs)} por paquete. "
+        f"Tú pones {_bs(seller_pays_bs)}"
+        + (f" ({_bs(float(pickup_bs))} al repartidor + {_bs(service_bs)} en créditos)" if service_bs > 0 else "")
+        + (f" y tu cliente {_bs(delivery_total_bs)}." if delivery_total_bs > 0 else ".")
+    )
+
+    buyer_text = (
+        f"El envío completo cuesta {_bs(total_bs)}: {who} ya paga el recojo y el servicio ({_bs(seller_pays_bs)}) "
+        f"y tú pagas solo la entrega, {_bs(float(delivery_bs))}, al recibir (efectivo o QR)."
+    )
+    return {
+        "recojo_bs": round(float(pickup_bs), 2),
+        "servicio_saturna_bs": service_bs,
+        "creditos_que_usa": credits_used,
+        "precio_credito_bs": float(s.credit_price_bs) if prepaid else 0.0,
+        "entrega_bs": round(float(delivery_bs), 2),
+        "entrega_es_opcional": not immediate,
+        "paga_vendedor_bs": seller_pays_bs,
+        "paga_cliente_bs": delivery_total_bs,
+        "total_envio_completo_bs": total_bs,
+        "por_paquete_bs": per_package_bs,
+        "texto_vendedor": "\n".join(lines),
+        "texto_cliente": buyer_text,
+    }

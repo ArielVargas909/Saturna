@@ -241,13 +241,33 @@ def cotizar_recojo(
                 "precio_recojo_vendedor_bs": out["total_bs"],
                 "precio_entrega_cliente_bs": dq["total_bs"],
                 "distancia_km": dq["distancia_km"],
-                "nota": (
-                    "Dile al vendedor que su recojo cuesta precio_recojo_vendedor_bs y que a su cliente le "
-                    "escribiremos para ofrecerle la entrega por precio_entrega_cliente_bs (paga al recibir). "
-                    "Pide su confirmación antes de crear el pedido."
-                ),
             }
         )
+    seller_row = ctx.db.scalar(select(Seller).where(Seller.phone == ctx.phone))
+    summary = pricing.full_price_summary(
+        pickup_bs=out["total_bs"],
+        num_items=_to_int(num_articulos, 1),
+        immediate=immediate,
+        delivery_bs=out.get("precio_entrega_cliente_bs"),
+        credits_used=out.get("creditos_que_usa"),
+        credits_left=(
+            max(0, out["creditos_disponibles"] - out["creditos_que_usa"]) if "creditos_que_usa" in out else None
+        ),
+        seller_name=(seller_row.name if seller_row else ""),
+    )
+    out["precio_total"] = summary
+    out["desglose_para_vendedor"] = summary["texto_vendedor"]
+    out["nota"] = (
+        "Muéstrale al vendedor EXACTAMENTE el texto desglose_para_vendedor (precio total del envío completo: "
+        "recojo + servicio Saturna en créditos + entrega, quién paga cada parte y cuánto sale por paquete). "
+        "No inventes ni sumes otros montos. "
+        + (
+            "A su cliente le escribiremos con el precio total y lo que él paga (la entrega) para que confirme. "
+            if immediate
+            else ""
+        )
+        + "Pide su confirmación antes de crear el pedido."
+    )
     return out
 
 
@@ -454,9 +474,21 @@ def crear_pedido_recojo(
         out["modo_servicio"] = "inmediato"
         out["precio_entrega_cliente_bs"] = float(req.delivery_fee_bs)
         out["nota"] = (
-            "Recojo registrado. Ya le escribimos al cliente con el precio de entrega; cuando confirme, asignamos "
-            "repartidor y le avisamos al vendedor. Aún NO está confirmado por el cliente."
+            "Recojo registrado. Ya le escribimos al cliente con el precio total y lo que él paga (la entrega); "
+            "cuando confirme, asignamos repartidor y le avisamos al vendedor. Aún NO está confirmado por el cliente."
         )
+    summary = pricing.full_price_summary(
+        pickup_bs=out["total_bs"],
+        num_items=int(out["paquetes_registrados"] or 1),
+        immediate=immediate,
+        delivery_bs=out.get("precio_entrega_cliente_bs"),
+        credits_used=out.get("creditos_usados") if credits.prepaid_mode() else None,
+        credits_left=out.get("creditos_restantes"),
+        seller_name=req.seller_name or "",
+    )
+    out["precio_total"] = summary
+    out["desglose_para_vendedor"] = summary["texto_vendedor"]
+    out["nota"] += " Incluye en tu confirmación el texto desglose_para_vendedor tal cual."
     return out
 
 
@@ -1089,8 +1121,10 @@ def logistics_prompt_addon(role: str) -> str:
         "- ORDEN con el vendedor: 1) lista de clientes (nombre, teléfono, contenido) y paquetería de destino, "
         "2) su ubicación GPS, 3) RECIÉN entonces llama a cotizar_recojo y da UN solo precio, 4) con su 'sí' llama a "
         "crear_pedido_recojo. Jamás menciones un precio que no te haya devuelto cotizar_recojo en este mismo paso.\n"
-        "- PRECIO: el total que confirmas debe ser EXACTAMENTE el que cotizaste. Llama a crear_pedido_recojo con los "
-        "mismos datos de la cotización y muestra el total_bs que devuelve; no sumes nada.\n"
+        "- PRECIO: muestra SIEMPRE el precio total del envío completo con el texto desglose_para_vendedor que "
+        "devuelven cotizar_recojo y crear_pedido_recojo (recojo + servicio Saturna en créditos + entrega, quién paga "
+        "cada parte y cuánto sale por paquete). Llama a crear_pedido_recojo con los mismos datos de la cotización; "
+        "no inventes ni sumes montos.\n"
         + (
             "- PAGO (prepago): la tarifa de servicio de Saturna se paga por adelantado con CRÉDITOS (1 crédito = 1 "
             "paquete; consultar_creditos muestra el saldo y cómo recargar). El vendedor paga al repartidor SOLO el "
@@ -1383,9 +1417,11 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
                 n_pk = int(r.get("paquetes_registrados") or 1)
                 detalle = f" con {n_pk} paquetes" if n_pk > 1 else ""
                 destino = r.get("paqueteria_destino") or "la paquetería"
+                desglose = r.get("desglose_para_vendedor") or (
+                    f"Recojo Bs {r['total_bs']:.2f} (le pagas al repartidor al recoger, en efectivo o con QR)."
+                )
                 return (
-                    f"¡Listo! Confirmamos tu recojo {r['codigo']}{detalle} hacia {destino} por Bs {r['total_bs']:.2f} "
-                    "en total (le pagas al repartidor al recoger, en efectivo o con QR). "
+                    f"¡Listo! Confirmamos tu recojo {r['codigo']}{detalle} hacia {destino}.\n{desglose}\n"
                     "Enseguida te asignamos repartidor y te avisamos por aquí."
                 ), used
 
@@ -1430,9 +1466,8 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
                 resumen = f" Anoté {len(dests)} paquetes para: {nombres}."
             if new_data.get("paqueteria_destino"):
                 resumen += f" Destino: {new_data['paqueteria_destino']}."
-            return (
-                f"Ya pues, el servicio de recojo te sale Bs {r['total_bs']:.2f} en total.{resumen} ¿Lo agendamos?"
-            ), used
+            desglose = r.get("desglose_para_vendedor") or f"El recojo te sale Bs {r['total_bs']:.2f}."
+            return (f"Ya pues, aquí tienes el precio completo.{resumen}\n{desglose}\n¿Lo agendamos?"), used
 
         # Flujo ENTREGA A DOMICILIO
         in_delivery = (
@@ -1516,8 +1551,9 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
         r = call("cotizar_recojo", tipo_vendedor=stype, zona="Centro", peso_kg=1.0)
         if "error" in r:
             return r["error"], used
+        desglose = r.get("desglose_para_vendedor") or f"El recojo te sale Bs {r['total_bs']:.2f}."
         return (
-            f"Ya pues, el servicio de recojo te sale Bs {r['total_bs']:.2f} en total. "
+            f"Ya pues, aquí tienes el precio completo:\n{desglose}\n"
             "¿Lo agendamos? Pásame tu dirección, el nombre y teléfono del comprador, y qué lleva el paquete."
         ), used
 

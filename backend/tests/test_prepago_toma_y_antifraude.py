@@ -220,3 +220,39 @@ def test_backup_pin_locks_after_five_wrong_attempts(client):
         client.post("/courier-portal/deliveries/validate-pin", headers=ch, json={"delivery_id": d["delivery_id"], "pin": wrong})
     late = client.post("/courier-portal/deliveries/validate-pin", headers=ch, json={"delivery_id": d["delivery_id"], "pin": pin})
     assert late.status_code == 409 and "expiró" in late.json()["detail"]
+
+
+def test_full_price_summary_shows_total_breakdown_for_seller_and_buyer(prepago):
+    from app.modules.logistics import pricing
+
+    paq = pricing.full_price_summary(pickup_bs=13.0, num_items=2, credits_left=8)
+    # recojo 13 + 2 créditos (Bs 5) + entrega opcional 12 por paquete = 42 → 21 por paquete
+    assert paq["servicio_saturna_bs"] == 5.0
+    assert paq["paga_vendedor_bs"] == 18.0
+    assert paq["total_envio_completo_bs"] == 42.0
+    assert paq["por_paquete_bs"] == 21.0
+    assert "te quedan 8" in paq["texto_vendedor"] and "Bs 21.00 por paquete" in paq["texto_vendedor"]
+
+    inm = pricing.full_price_summary(pickup_bs=12.0, immediate=True, delivery_bs=15.0, seller_name="Tienda")
+    # 1 paquete + 1 crédito extra por envío inmediato = 2 créditos (Bs 5)
+    assert inm["creditos_que_usa"] == 2
+    assert inm["total_envio_completo_bs"] == 32.0
+    assert "Bs 32.00" in inm["texto_cliente"] and "Bs 15.00" in inm["texto_cliente"]
+
+
+def test_report_shows_prepaid_income(client, prepago):
+    sup = _login_superadmin_with_2fa(client)
+    owner = _register_partner_owner(client, email="rep@saturna.com", name="Paquetería Sopocachi")
+    assert _pickup(client, owner, seller="59174449999").status_code == 201
+    with SessionLocal() as db:
+        seller = db.scalar(select(Seller).where(Seller.phone == "59174449999"))
+        credits.grant_purchase(db, seller.id, 20, __import__("decimal").Decimal("50"))
+    r = client.get("/superadmin/reports?period=diario", headers=sup)
+    assert r.status_code == 200, r.text
+    res = r.json()["resumen"]
+    assert res["modo_cobro"] == "prepago"
+    assert res["creditos_vendidos_bs"] == 50.0
+    assert res["creditos_usados"] == 2
+    assert res["ingresos_saturna_bs"] >= 50.0
+    ov = client.get("/superadmin/overview", headers=sup).json()["summary"]
+    assert ov["billing_mode"] == "prepago" and ov["credit_sales_bs"] == 50.0

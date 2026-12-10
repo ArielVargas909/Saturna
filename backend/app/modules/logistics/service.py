@@ -621,11 +621,19 @@ def create_pickup_order(
     db.refresh(pickup)
     if immediate:
         it = normalized_items[0]
+        summary = pricing.full_price_summary(
+            pickup_bs=float(quote["desglose_bs"]["total"]),
+            num_items=1,
+            immediate=True,
+            delivery_bs=float(delivery_fee),
+            credits_used=credits_need if credits.prepaid_mode() else None,
+            seller_name=req.seller_name or "Tu vendedor",
+        )
         whatsapp.send_text(
             it["buyer_phone"],
             f"Hola {it['buyer_name']}, soy Saturna. {req.seller_name or 'Tu vendedor'} quiere enviarte "
-            f"\"{it['declared_content']}\" directo a tu ubicación. La entrega te cuesta Bs {delivery_fee:.2f} "
-            f"(pago al recibir). ¿Confirmas el envío? Responde SÍ o NO. (Pedido {req.code})",
+            f"\"{it['declared_content']}\" directo a tu ubicación. {summary['texto_cliente']} "
+            f"¿Confirmas el envío? Responde SÍ o NO. (Pedido {req.code})",
         )
     else:
         notify_pickup_offer(db, pickup)

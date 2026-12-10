@@ -9,10 +9,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.timeutil import to_local, today_start_utc, utcnow
+from app.modules.logistics import credits as credits_mod
 from app.modules.logistics.models import (
     DeliveryRequest,
     PickupRequest,
     PlatformCommission,
+    SellerCreditEntry,
 )
 
 PERIOD_DAYS = {
@@ -50,6 +52,19 @@ def build_economic_report(db: Session, period: str = "diario") -> dict:
     comm_pickup_bs = sum(float(c.commission_bs) for c in commissions if c.order_kind == "recojo")
     comm_delivery_bs = sum(float(c.commission_bs) for c in commissions if c.order_kind == "entrega")
     comm_total_bs = round(comm_pickup_bs + comm_delivery_bs, 2)
+
+    # Prepago: lo que Saturna cobra a vendedores son los créditos vendidos (efectivo recibido)
+    # y los créditos gastados (paquetes efectivamente enviados).
+    credit_rows = db.scalars(
+        select(SellerCreditEntry).where(SellerCreditEntry.created_at >= start, SellerCreditEntry.created_at <= end)
+    ).all()
+    credits_sold_bs = round(sum(float(e.amount_bs or 0) for e in credit_rows if e.reason == "compra"), 2)
+    credits_used = sum(-int(e.delta) for e in credit_rows if e.reason == "consumo") - sum(
+        int(e.delta) for e in credit_rows if e.reason == "devolucion"
+    )
+    credits_used_bs = round(credits_used * float(get_settings().credit_price_bs), 2)
+    billing_mode = "prepago" if credits_mod.prepaid_mode() else "comision"
+    income_bs = round(comm_total_bs + (credits_sold_bs if billing_mode == "prepago" else 0.0), 2)
 
     gross_pickup_bs = sum(float(r.total_bs) for r in pickups)
     gross_delivery_bs = sum(float(r.total_bs) for r in deliveries)
@@ -118,6 +133,12 @@ def build_economic_report(db: Session, period: str = "diario") -> dict:
         "hasta_bo": to_local(end).strftime("%Y-%m-%d %H:%M"),
         "moneda": "Bs",
         "resumen": {
+            "modo_cobro": billing_mode,
+            "creditos_vendidos_bs": credits_sold_bs,
+            "creditos_usados": credits_used,
+            "creditos_usados_bs": credits_used_bs,
+            "ingresos_saturna_bs": income_bs,
+            "ingresos_saturna_usd_ref": round(income_bs / rate, 2),
             "comisiones_recojo_bs": round(comm_pickup_bs, 2),
             "comisiones_entrega_bs": round(comm_delivery_bs, 2),
             "comisiones_total_bs": comm_total_bs,
@@ -145,10 +166,14 @@ def report_to_csv(report: dict) -> bytes:
     w.writerow(["Periodo", report["periodo"], "Desde (Bolivia)", report["desde_bo"], "Hasta (Bolivia)", report["hasta_bo"]])
     w.writerow([])
     w.writerow(["RESUMEN"])
+    w.writerow(["Modo de cobro", r["modo_cobro"]])
+    w.writerow(["Ingresos Saturna (Bs)", r["ingresos_saturna_bs"]])
+    w.writerow(["Creditos vendidos (Bs)", r["creditos_vendidos_bs"]])
+    w.writerow(["Creditos usados (paquetes)", r["creditos_usados"]])
     w.writerow(["Comisiones Recojo (Bs)", r["comisiones_recojo_bs"]])
     w.writerow(["Comisiones Entrega (Bs)", r["comisiones_entrega_bs"]])
     w.writerow(["Comisiones Totales (Bs)", r["comisiones_total_bs"]])
-    w.writerow(["Referencia Interna USD (12.10)", r["comisiones_total_usd_ref"]])
+    w.writerow(["Referencia Interna USD", r["comisiones_total_usd_ref"]])
     w.writerow(["Volumen Recojos", r["volumen_recojos"]])
     w.writerow(["Volumen Entregas", r["volumen_entregas"]])
     w.writerow(["Total Pedidos", r["volumen_total_pedidos"]])
@@ -191,6 +216,9 @@ def report_to_pdf(report: dict) -> bytes:
         f"SATURNA - INFORME ECONOMICO ({report['periodo'].upper()})",
         f"Rango (America/La_Paz): {report['desde_bo']} a {report['hasta_bo']}",
         "-" * 74,
+        f"Modo de cobro:        {r['modo_cobro']}",
+        f"INGRESOS SATURNA:     Bs {r['ingresos_saturna_bs']:.2f}  (Ref. interna: USD {r['ingresos_saturna_usd_ref']:.2f})",
+        f"Creditos vendidos:    Bs {r['creditos_vendidos_bs']:.2f} | Creditos usados: {r['creditos_usados']} paquetes",
         f"Comisiones recojo:    Bs {r['comisiones_recojo_bs']:.2f}",
         f"Comisiones entrega:   Bs {r['comisiones_entrega_bs']:.2f}",
         f"COMISIONES TOTALES:   Bs {r['comisiones_total_bs']:.2f}  (Ref. interna: USD {r['comisiones_total_usd_ref']:.2f})",
