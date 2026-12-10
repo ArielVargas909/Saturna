@@ -7,7 +7,9 @@ Al escanear el QR de ingreso en paquetería:
    para notificar automáticamente al comprador por WhatsApp sin modificar el flujo actual.
 4. Registra el evento en `qr_events` y la comisión de Bs 3 del recojo (visible solo al Super Usuario).
 """
+import re
 import secrets
+import unicodedata
 from datetime import timedelta
 
 from fastapi import HTTPException
@@ -59,6 +61,26 @@ def log_qr_event(
     )
     if commit:
         db.commit()
+
+
+def _norm_name(value: str) -> str:
+    raw = unicodedata.normalize("NFD", (value or "").lower())
+    clean = "".join(ch for ch in raw if unicodedata.category(ch) != "Mn")
+    clean = re.sub(r"\b(paqueteria|paqueterias|courier|envios|encomiendas|la|el|de)\b", " ", clean)
+    return " ".join(re.findall(r"[a-z0-9]+", clean))
+
+
+def resolve_destination_tenant(db: Session, name: str) -> Tenant | None:
+    """Busca la paquetería registrada cuyo nombre coincide con el destino que indicó el vendedor."""
+    target = _norm_name(name)
+    if len(target) < 3:
+        return None
+    tenants = db.scalars(select(Tenant).where(Tenant.status == "active")).all()
+    exact = [t for t in tenants if _norm_name(t.name) == target]
+    if len(exact) == 1:
+        return exact[0]
+    partial = [t for t in tenants if target in _norm_name(t.name) or (_norm_name(t.name) and _norm_name(t.name) in target)]
+    return partial[0] if len(partial) == 1 else None
 
 
 def issue_intake_qr(db: Session, pickup_id: int, *, revoke_previous: bool = True) -> tuple[str, object]:
@@ -165,6 +187,30 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
             commit=True,
         )
         raise HTTPException(410, "Este QR de ingreso expiró")
+
+    # Solo la paquetería de destino puede recibir el paquete (si el destino es una paquetería registrada)
+    pending_pickup = db.scalar(
+        select(Pickup).options(selectinload(Pickup.request)).where(Pickup.id == row.pickup_id)
+    )
+    if pending_pickup is not None and pending_pickup.request is not None:
+        expected = resolve_destination_tenant(db, pending_pickup.request.destination_center_name)
+        if expected is not None and expected.id != tenant.id:
+            log_qr_event(
+                db,
+                order_kind="pickup",
+                order_id=row.pickup_id,
+                package_id=None,
+                qr_type="ingreso",
+                scanned_by_role="paqueteria",
+                scanned_by_id=user.id,
+                scanned_by_phone=user.phone or "",
+                result="invalido",
+                reason=f"Paquetería equivocada: el destino es {expected.name}",
+                commit=True,
+            )
+            raise HTTPException(
+                403, f"Este paquete va a {expected.name}. El QR solo puede escanearlo la paquetería de destino."
+            )
 
     # Invalidación atómica para impedir doble ingreso (y revoca otros tokens del mismo recojo)
     claimed = db.execute(
@@ -280,7 +326,7 @@ def scan_intake_qr(db: Session, tenant: Tenant, user: User, raw_token: str) -> d
                 order_id=pickup.id,
                 package_id=first_pkg.id,
                 order_code=req.code,
-                commission_bs=pricing.COMMISSION_PICKUP_BS,
+                commission_bs=req.platform_commission_bs or pricing.commission_pickup_bs(),
                 courier_fee_bs=req.courier_fee_bs,
                 center_fee_bs=req.center_fee_bs,
             )

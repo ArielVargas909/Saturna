@@ -42,6 +42,10 @@ def send_qr_to_client(package_id: int, db: DB, tenant: CurrentTenant, user: Curr
 def validate_qr(data: TokenIn, db: DB, tenant: CurrentTenant, user: CurrentUser):
     """Verifica el token escaneado SIN consumirlo."""
     check_rate(f"qr:{user.id}", 40)  # evita adivinación de tokens
+    if data.token.strip().upper().startswith("ING-"):
+        raise HTTPException(
+            422, "Este es el QR de ingreso del repartidor, no un QR de retiro. Confírmalo en 'Escanear QR' u 'Operación'."
+        )
     qr, pkg = service.lookup(db, tenant.id, data.token)
     return ValidateOut(
         package=PackageOut.model_validate(pkg),

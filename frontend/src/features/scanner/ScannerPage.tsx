@@ -6,6 +6,7 @@ import { api } from "../../lib/api";
 import { bs } from "../../lib/format";
 import type { ValidateOut } from "../../lib/types";
 import DeliveryModal from "../../components/DeliveryModal";
+import { partnerOpsApi, type IntakeScanResult } from "../partnerOps/api";
 
 export default function ScannerPage() {
   const qc = useQueryClient();
@@ -15,6 +16,18 @@ export default function ScannerPage() {
   const [amount, setAmount] = useState("");
   const [done, setDone] = useState<string | null>(null);
   const [deliveryOpen, setDeliveryOpen] = useState(false);
+  const [intake, setIntake] = useState<IntakeScanResult | null>(null);
+
+  // El QR que trae el repartidor (ING-...) es de INGRESO a la paquetería, no de retiro:
+  // se confirma aquí mismo para que el encargado no tenga que cambiar de pantalla.
+  const intakeM = useMutation({
+    mutationFn: (t: string) => partnerOpsApi.scanIntakeQR(t),
+    onSuccess: (r) => {
+      setIntake(r);
+      setManual("");
+      void qc.invalidateQueries();
+    },
+  });
 
   const validate = useMutation({
     mutationFn: (t: string) => api.post<ValidateOut>("/qr/validate", { token: t }),
@@ -42,11 +55,15 @@ export default function ScannerPage() {
   const onToken = (t: string) => {
     if (t && t !== token) {
       setToken(t);
-      validate.mutate(t);
+      setDone(null);
+      setIntake(null);
+      if (t.toUpperCase().startsWith("ING-")) intakeM.mutate(t);
+      else validate.mutate(t);
     }
   };
   const reset = () => {
     validate.reset();
+    intakeM.reset();
     confirmM.reset();
     setToken("");
     setManual("");
@@ -55,7 +72,24 @@ export default function ScannerPage() {
 
   return (
     <div className="mx-auto max-w-xl space-y-4">
-      <h1 className="text-2xl font-bold">Validar retiro</h1>
+      <h1 className="text-2xl font-bold">Escanear QR</h1>
+      <p className="text-sm text-slate-500">
+        Sirve para el QR de retiro del comprador y para el QR de ingreso que trae el repartidor.
+      </p>
+
+      {intake && (
+        <div className="rounded-xl bg-[var(--success-bg)] p-4 text-[var(--success-text)]">
+          <p className="font-bold">Ingreso confirmado ✔ · Recojo {intake.pickup_code}</p>
+          <p className="text-sm">{intake.mensaje}</p>
+          <ul className="mt-2 list-disc pl-5 text-sm">
+            {(intake.paquetes_creados ?? []).map((p) => (
+              <li key={p.package_id}>
+                {p.package_code}: {p.comprador_nombre} ({p.comprador_telefono}) · {p.contenido_declarado}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {done && (
         <div className="rounded-xl bg-[var(--success-bg)] p-4 text-[var(--success-text)]">
@@ -96,9 +130,11 @@ export default function ScannerPage() {
             />
             <button className="btn-primary">Validar</button>
           </form>
-          {validate.isPending && <p className="text-sm text-slate-500">Verificando…</p>}
-          <ErrorNote error={validate.error} />
-          {validate.error && (
+          {(validate.isPending || intakeM.isPending) && (
+            <p className="text-sm text-slate-500">Verificando…</p>
+          )}
+          <ErrorNote error={validate.error ?? intakeM.error} />
+          {(validate.error || intakeM.error) && (
             <button className="btn-ghost" onClick={reset}>
               Escanear de nuevo
             </button>

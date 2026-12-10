@@ -100,6 +100,20 @@ def _log_reply_notification(
         db.commit()
 
 
+def _transcribe_incoming_audio(phone: str, audio: dict) -> str:
+    """Convierte la nota de voz en texto; si no se puede, pide al usuario que escriba y devuelve ''."""
+    from app.modules.ai_agent import audio as audio_svc
+
+    media_id = str(audio.get("id") or "").strip()
+    downloaded = whatsapp.download_media(media_id) if media_id else None
+    transcript = audio_svc.transcribe(downloaded[0], downloaded[1]) if downloaded else None
+    if not transcript:
+        whatsapp.send_text(phone, audio_svc.NO_AUDIO_MSG)
+        return ""
+    log.info("Nota de voz transcrita (%d caracteres)", len(transcript))
+    return transcript
+
+
 def process_incoming(payload: dict) -> None:
     s = get_settings()
     for entry in payload.get("entry", []):
@@ -117,7 +131,9 @@ def process_incoming(payload: dict) -> None:
                     media_id = str(img.get("id") or "").strip()
                     caption = str(img.get("caption") or "").strip()
                     text = f"[FOTO_WHATSAPP media_id={media_id}] {caption}".strip() if media_id else ""
-                else:  # audios y eventos de estado quedan fuera del MVP
+                elif msg_type == "audio":
+                    text = _transcribe_incoming_audio(phone, msg.get("audio") or {})
+                else:  # otros tipos (stickers, videos, documentos) quedan fuera del MVP
                     log.info("Mensaje WhatsApp ignorado por tipo=%s", msg_type)
                     continue
                 if not text:
@@ -211,7 +227,7 @@ def reserve_text_messages(payload: dict) -> dict:
                     continue
                 filtered_messages = []
                 for msg in value.get("messages", []):
-                    allowed_types = ("text", "image") if get_settings().feature_couriers else ("text",)
+                    allowed_types = ("text", "image", "audio") if get_settings().feature_couriers else ("text", "audio")
                     if msg.get("type") not in allowed_types:
                         continue
                     message_id = msg.get("id")

@@ -10,8 +10,8 @@ from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
 from app.core.deps import DB
 from app.models import Tenant
+from app.modules.logistics import economics, reports, service
 from app.modules.logistics import partners as partners_svc
-from app.modules.logistics import reports, service
 from app.modules.logistics.models import (
     Courier,
     Delivery,
@@ -274,6 +274,32 @@ def superadmin_report(
 ):
     _require_superadmin_flag()
     return reports.build_economic_report(db, period=period)
+
+
+@router.get("/economics")
+def superadmin_economics(
+    db: DB,
+    _admin: CurrentSuperAdmin,
+    recojos_mes: int = Query(300, ge=0, le=100000),
+    paquetes_por_recojo: float = Query(2.0, ge=1, le=50),
+    porcentaje_entrega: float = Query(0.3, ge=0, le=1),
+    suscripciones_basico: int = Query(2, ge=0, le=10000),
+    suscripciones_premium: int = Query(1, ge=0, le=10000),
+    costo_equipo_bs: float = Query(0.0, ge=0, le=1_000_000),
+):
+    """Viabilidad económica: proyección con los supuestos indicados y resultado real del mes en curso."""
+    _require_superadmin_flag()
+    return {
+        "proyeccion": economics.simulate(
+            pickups_per_month=recojos_mes,
+            packages_per_pickup=paquetes_por_recojo,
+            delivery_share=porcentaje_entrega,
+            basic_subscriptions=suscripciones_basico,
+            premium_subscriptions=suscripciones_premium,
+            team_cost_bs=costo_equipo_bs,
+        ),
+        "mes_actual": economics.actual_month(db),
+    }
 
 
 @router.get("/reports/export")

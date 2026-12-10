@@ -348,3 +348,21 @@ def get_media_url(media_id: str) -> str | None:
     except Exception as exc:
         log.error("WhatsApp get_media_url fallo=%s", str(exc)[:150])
     return None
+
+
+def download_media(media_id: str) -> tuple[bytes, str] | None:
+    """Descarga un archivo multimedia recibido (p. ej. una nota de voz). Devuelve (bytes, mime) o None."""
+    if not media_id or is_mock():
+        return None
+    url = get_media_url(media_id)
+    if not url or url.startswith("mock://"):
+        return None
+    s = get_settings()
+    try:
+        r = httpx.get(url, headers={"Authorization": f"Bearer {s.whatsapp_token}"}, timeout=20)
+        if 200 <= r.status_code < 300 and r.content:
+            return r.content, r.headers.get("content-type", "audio/ogg")
+        log.error("WhatsApp download_media status=%s", r.status_code)
+    except Exception as exc:
+        log.error("WhatsApp download_media fallo=%s", str(exc)[:150])
+    return None

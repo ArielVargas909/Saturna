@@ -142,6 +142,10 @@ def cotizar_recojo(
                 "error": "Me falta saber si recogemos en local comercial o domicilio particular para cotizarte.",
                 "campo_faltante": "tipo_vendedor",
             }
+    if limit_msg := pricing.check_pickup_limits(
+        num_items=_to_int(num_articulos, 1), extra_km=_to_float(km_adicionales, 0.0), weight_kg=_to_float(peso_kg, 1.0)
+    ):
+        return {"error": limit_msg}
     q = pricing.quote_pickup(
         seller_type=tipo_vendedor or "domicilio_particular",
         zone=zona or "Centro",
@@ -986,6 +990,8 @@ def logistics_prompt_addon(role: str) -> str:
         "llama a solicitar_qr_ingreso para enviarle la imagen del QR por WhatsApp.\n"
         "- Si el backend devuelve error, explícalo con naturalidad sin códigos técnicos.\n"
         "- Nunca menciones tipo de cambio USD ni márgenes internos.\n"
+        "- Si hablas con un REPARTIDOR sobre sus pedidos, incluye siempre el enlace `link_portal` que devuelve "
+        "ver_mi_pedido_asignado: ahí ve el estado, genera el QR de ingreso y escanea el QR del cliente.\n"
         f"- Rol detectado del interlocutor: {role}."
     )
 
@@ -1059,6 +1065,8 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
             lines.append(f"• Recojo {p['codigo']} [{p['estado']}]: {p['direccion_recojo']} → {p['destino_paqueteria']}")
         if len(lines) == 1:
             lines.append("Por ahora no tienes pedidos asignados.")
+        elif r.get("link_portal"):
+            lines.append(f"Mira el estado y genera o escanea el QR aquí: {r['link_portal']}")
         return "\n".join(lines), used
 
     # Consultas de códigos REC- o ENT-
@@ -1216,6 +1224,8 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
                     comprador_nombre=cur_data.get("comprador_nombre", ""),
                     comprador_telefono=cur_data.get("comprador_telefono", ""),
                     comprador_zona=cur_data.get("comprador_zona", ""),
+                    paqueteria_destino=cur_data.get("paqueteria_destino", ""),
+                    paquetes=cur_data.get("destinatarios") or None,
                 )
                 if "error" in r:
                     return r["error"], used
@@ -1229,9 +1239,12 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
                     data=cur_data,
                     status="completado",
                 )
+                n_pk = int(r.get("paquetes_registrados") or 1)
+                detalle = f" con {n_pk} paquetes" if n_pk > 1 else ""
+                destino = r.get("paqueteria_destino") or "la paquetería"
                 return (
-                    f"¡Listo! Confirmamos tu recojo {r['codigo']} por Bs {r['total_bs']:.2f} en total. "
-                    "Enseguida te asignamos repartidor y te avisamos por aquí."
+                    f"¡Listo! Confirmamos tu recojo {r['codigo']}{detalle} hacia {destino} por Bs {r['total_bs']:.2f} "
+                    "en total. Enseguida te asignamos repartidor y te avisamos por aquí."
                 ), used
 
             new_data, _ = state_machine.extract_pickup_fields(text, cur_state, cur_data)
@@ -1268,7 +1281,16 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
                 data=new_data,
                 status="activo",
             )
-            return f"Ya pues, el servicio de recojo te sale Bs {r['total_bs']:.2f} en total. ¿Lo agendamos?", used
+            resumen = ""
+            dests = new_data.get("destinatarios") or []
+            if len(dests) > 1:
+                nombres = ", ".join(d["comprador_nombre"] for d in dests[:5]) + ("…" if len(dests) > 5 else "")
+                resumen = f" Anoté {len(dests)} paquetes para: {nombres}."
+            if new_data.get("paqueteria_destino"):
+                resumen += f" Destino: {new_data['paqueteria_destino']}."
+            return (
+                f"Ya pues, el servicio de recojo te sale Bs {r['total_bs']:.2f} en total.{resumen} ¿Lo agendamos?"
+            ), used
 
         # Flujo ENTREGA A DOMICILIO
         in_delivery = (

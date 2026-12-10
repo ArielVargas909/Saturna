@@ -1,13 +1,16 @@
 import { useState } from "react";
 import { Scanner } from "@yudiel/react-qr-scanner";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "react-router-dom";
 import { ErrorNote, Field, Loading } from "../../components/ui";
 import { courierPortalApi, courierToken } from "./api";
 
 export default function CourierPortalPage() {
   const qc = useQueryClient();
   const [authed, setAuthed] = useState(() => Boolean(courierToken.get()));
-  const [phone, setPhone] = useState("");
+  const [params] = useSearchParams();
+  // El enlace que manda el bot trae ?tel=7xxxxxxx para que el repartidor solo pida su código
+  const [phone, setPhone] = useState(() => (params.get("tel") ?? "").replace(/\D/g, "").slice(-8));
   const [code, setCode] = useState("");
   const [step, setStep] = useState<"phone" | "code">("phone");
   const [hint, setHint] = useState("");

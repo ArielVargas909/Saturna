@@ -39,9 +39,11 @@ Registrar paquete → código único → aviso por WhatsApp → (consultas al ag
 | Panel y análisis | ✅ | Indicadores, inventario por estado, gráfica diaria/semanal/mensual/anual según plan, export CSV (Premium) |
 | Control de planes | ✅ | Límites aplicados en el servidor (paquetes, avisos, consultas IA, operadores, gráficas) |
 | PWA | ✅ | Instalable en el celular, escáner de QR con cámara, diseño responsive |
-| Pruebas | ✅ | 25 pruebas backend (incluye concurrencia del QR y aislamiento entre tenants) + pruebas del frontend |
+| Pruebas | ✅ | 104 pruebas backend (incluye concurrencia del QR, aislamiento entre tenants, listas de clientes, audios y modelo económico) + pruebas del frontend |
+| Notas de voz | ✅ | El vendedor puede mandar un audio por WhatsApp (o grabarlo en el simulador): se transcribe con Gemini y se procesa como texto |
+| Viabilidad económica | ✅ | Pestaña del Super Usuario con ingresos, costos, utilidad y punto de equilibrio (ver `docs/VIABILIDAD_ECONOMICA.md`) |
 
-**Fuera de alcance (igual que en el documento):** audios, autorización a terceros, sugerencia de horarios, cobro automático de suscripciones, modo offline con sincronización, visión artificial.
+**Fuera de alcance (igual que en el documento):** autorización a terceros, sugerencia de horarios, cobro automático de suscripciones, modo offline con sincronización, visión artificial.
 
 ## 3. Arquitectura
 
@@ -469,7 +471,7 @@ npm run lint
 npm run build
 ```
 
-Se incluyen 25 pruebas backend.
+Se incluyen 104 pruebas backend.
 
 Cubren, entre otras: la máquina de estados, el uso único del QR (también con **8 confirmaciones simultáneas**), el token guardado solo como hash, expiración y reemisión, **aislamiento entre paqueterías**, límites de plan aplicados en el backend, permisos por rol, firma del webhook y el agente (el comprador no accede a herramientas financieras; un intento de *prompt injection* no cambia el tenant).
 

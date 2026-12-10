@@ -2,8 +2,9 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ErrorNote, Field, Loading } from "../../components/ui";
 import { superAdminApi, superToken, type ReportPeriod } from "./api";
+import EconomicsPanel from "./EconomicsPanel";
 
-type TabKey = "reports" | "orders" | "couriers" | "partners" | "qrevents" | "incidents";
+type TabKey = "reports" | "viability" | "orders" | "couriers" | "partners" | "qrevents" | "incidents";
 
 export default function SuperAdminPage() {
   const qc = useQueryClient();
@@ -265,6 +266,7 @@ export default function SuperAdminPage() {
           {(
             [
               ["reports", "Informes económicos"],
+              ["viability", "Viabilidad económica"],
               ["orders", "Pedidos y despacho"],
               ["couriers", "Repartidores"],
               ["partners", "Paqueterías aliadas"],
@@ -405,6 +407,8 @@ export default function SuperAdminPage() {
             )}
           </div>
         )}
+
+        {tab === "viability" && <EconomicsPanel />}
 
         {tab === "orders" && (
           <div className="space-y-4">

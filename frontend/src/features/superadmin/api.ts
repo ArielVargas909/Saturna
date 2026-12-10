@@ -167,7 +167,56 @@ export interface EconomicReport {
   }>;
 }
 
+export interface EconomicsParams {
+  recojos_mes: number;
+  paquetes_por_recojo: number;
+  porcentaje_entrega: number;
+  suscripciones_basico: number;
+  suscripciones_premium: number;
+  costo_equipo_bs: number;
+}
+
+export interface EconomicsResult {
+  proyeccion: {
+    supuestos: Record<string, number>;
+    por_pedido: {
+      costo_variable_recojo_bs: number;
+      costo_variable_entrega_bs: number;
+      margen_recojo_bs: number;
+      margen_entrega_bs: number;
+      margen_por_recojo_con_entregas_bs: number;
+    };
+    mensual: {
+      entregas_domicilio: number;
+      ingreso_comisiones_bs: number;
+      ingreso_suscripciones_bs: number;
+      costo_variable_bs: number;
+      costo_fijo_bs: number;
+      utilidad_bs: number;
+    };
+    punto_equilibrio_recojos_mes: number | null;
+    punto_equilibrio_sin_suscripciones: number | null;
+    viable: boolean;
+  };
+  mes_actual: {
+    mes: string;
+    recojos: number;
+    entregas: number;
+    ingreso_comisiones_bs: number;
+    ingreso_suscripciones_bs: number;
+    costo_variable_estimado_bs: number;
+    costo_fijo_bs: number;
+    utilidad_estimada_bs: number;
+  };
+}
+
 export const superAdminApi = {
+  economics: (p: EconomicsParams) =>
+    superFetch<EconomicsResult>(
+      `/superadmin/economics?${new URLSearchParams(
+        Object.entries(p).map(([k, v]) => [k, String(v)]),
+      ).toString()}`,
+    ),
   login: (email: string, password: string, totp_code: string) =>
     superFetch<{ access_token: string; admin: { email: string; name: string } }>("/superadmin/auth/login", {
       method: "POST",

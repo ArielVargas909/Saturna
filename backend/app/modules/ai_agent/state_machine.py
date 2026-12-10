@@ -88,9 +88,17 @@ KNOWN_ZONES = (
     "Zona Sur",
 )
 WEIGHT_RE = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:kg|kilos?|kilogramos?)\b", re.I)
-ITEMS_RE = re.compile(r"\b(\d+)\s*(?:paquetes?|art[ií]culos?|cajas?|poleras?|prendas?|bolsas?|unidades?)\b", re.I)
+# 1 a 3 dígitos: evita que un teléfono (71234567 polera) se tome como cantidad de artículos
+ITEMS_RE = re.compile(r"(?<![\d+])\b(\d{1,3})\s*(?:paquetes?|art[ií]culos?|cajas?|poleras?|prendas?|bolsas?|unidades?)\b", re.I)
 PHONE_BO_RE = re.compile(r"\b(?:\+?591[\s-]?)?([67]\d{7})\b")
 ADDRESS_HINT_RE = re.compile(r"\b(?:av\.?|avenida|calle|c/|pasaje|plaza|edificio|zona|n[°#]?\s*\d+)\b", re.I)
+DEST_CENTER_RE = re.compile(
+    r"(?:paqueter[ií]a|enviar(?:lo|los)? a|mandar(?:lo|los)? a|destino)\s*[:\-]?\s*"
+    r"(?:la |el |de |paqueter[ií]a )?([A-Za-zÁÉÍÓÚÑáéíóúñ0-9][A-Za-zÁÉÍÓÚÑáéíóúñ0-9 .'&-]{1,40})",
+    re.I,
+)
+LIST_HEADER_RE = re.compile(r"^.*?\b(?:clientes?|compradores?|destinatarios?|lista)\s*[:\-]\s*", re.I | re.S)
+MAX_ITEMS_PER_PICKUP = 50
 OFF_TOPIC_HINT_RE = re.compile(
     r"(horario|atienden|abren|ubicaci[oó]n|mapa|d[oó]nde est[aá]n|SAT-[A-Z0-9]{6}|"
     r"quiero ser (?:repartidor|deliver[iy])|correos de bolivia|aliadas)",
@@ -193,7 +201,7 @@ def extract_pickup_fields(text: str, current_state: str, existing: dict) -> tupl
             data["num_articulos"] = val
             changed = True
 
-    if re.search(r"\b(local comercial|tienda|local|negocio|comercio)\b", low):
+    if re.search(r"\b(local comercial|tienda|local|negocio)\b", low):
         data["tipo_vendedor"] = "local_comercial"
         changed = True
     elif re.search(r"\b(domicilio|casa|particular|tiktok|facebook|instagram|redes)\b", low):
@@ -222,7 +230,21 @@ def extract_pickup_fields(text: str, current_state: str, existing: dict) -> tupl
             data["zona"] = detect_zone(text) or "Centro"
         changed = True
 
-    if m_ph := PHONE_BO_RE.search(text):
+    recipients = extract_recipients(text)
+    if len(recipients) > 1 or (recipients and LIST_HEADER_RE.search(text)):
+        data["destinatarios"] = recipients
+        data["comprador_nombre"] = recipients[0]["comprador_nombre"]
+        data["comprador_telefono"] = recipients[0]["comprador_telefono"]
+        data["num_articulos"] = max(int(data.get("num_articulos") or 0), len(recipients))
+        # Peso total = suma de cada paquete (1 kg estimado si el vendedor no lo indicó)
+        data["peso_kg"] = round(sum(float(r.get("peso_kg") or 1.0) for r in recipients), 2)
+        data["peso_estimado"] = any(not r.get("peso_kg") for r in recipients)
+        if data.get("direccion_recojo") and (m_hdr := LIST_HEADER_RE.search(data["direccion_recojo"])):
+            data["direccion_recojo"] = re.sub(
+                r"\b(?:clientes?|compradores?|destinatarios?|lista)\s*[:\-]\s*$", "", m_hdr.group(0), flags=re.I
+            ).strip(" .,;")[:220] or data["direccion_recojo"]
+        changed = True
+    elif m_ph := PHONE_BO_RE.search(text):
         data["comprador_telefono"] = "591" + m_ph.group(1)
         changed = True
         # Intenta extraer nombre del comprador junto al teléfono
@@ -244,10 +266,77 @@ def extract_pickup_fields(text: str, current_state: str, existing: dict) -> tupl
             data["peso_kg"] = val
             changed = True
 
+    if m_dest := DEST_CENTER_RE.search(text):
+        dest = re.split(r"[,;.\n]| y | por favor", m_dest.group(1), maxsplit=1)[0].strip(" -'")
+        if dest and not PHONE_BO_RE.search(dest):
+            data["paqueteria_destino"] = dest[:80]
+            changed = True
+
     if "num_articulos" not in data and "peso_kg" in data:
         data["num_articulos"] = 1
 
     return data, changed
+
+
+def extract_recipients(text: str) -> list[dict]:
+    """Extrae una lista de destinatarios (nombre, teléfono, contenido, peso) de un mensaje libre.
+
+    Soporta separadores `;`, saltos de línea, viñetas o varios teléfonos seguidos en la misma línea, p. ej.:
+    "Clientes: Juan Pérez 71234567 polera; María 72223333 zapatos 2kg".
+    """
+    body = LIST_HEADER_RE.sub("", text or "", count=1)
+    segments: list[str] = []
+    for chunk in re.split(r"[;\n]+", body):
+        phones = list(PHONE_BO_RE.finditer(chunk))
+        if len(phones) <= 1:
+            segments.append(chunk)
+            continue
+        # Varios teléfonos en un solo tramo: corta justo después del contenido de cada uno (antes del siguiente nombre)
+        start = 0
+        for nxt in phones[1:]:
+            cut = chunk.rfind(",", start, nxt.start())
+            if cut == -1:
+                prev_words = chunk[start : nxt.start()].rstrip().rsplit(" ", 2)
+                cut = nxt.start() - len(" ".join(prev_words[-2:])) - 1 if len(prev_words) >= 3 else nxt.start()
+            segments.append(chunk[start:cut])
+            start = cut + 1
+        segments.append(chunk[start:])
+
+    out: list[dict] = []
+    seen: set[str] = set()
+    for seg in segments:
+        m = PHONE_BO_RE.search(seg)
+        if not m:
+            continue
+        phone = "591" + m.group(1)
+        if phone in seen:
+            continue
+        seen.add(phone)
+        before = re.sub(r"^\s*(?:\d+[.)-]|[-*•])\s*", "", seg[: m.start()])
+        before = re.sub(
+            r"(?:^|\s)(?:para|a|comprador|destinatario|cliente)\s*[:\-]?\s*$", "", before.strip(" ,:-"), flags=re.I
+        )
+        name_words = re.findall(r"[A-Za-zÁÉÍÓÚÑáéíóúñ]+", before)
+        name = " ".join(name_words[-3:]) if name_words else "Comprador"
+        after = seg[m.end() :]
+        weight = None
+        if m_w := WEIGHT_RE.search(after):
+            weight = float(m_w.group(1).replace(",", "."))
+            after = after[: m_w.start()] + after[m_w.end() :]
+        after = DEST_CENTER_RE.split(after, maxsplit=1)[0] if DEST_CENTER_RE.search(after) else after
+        content = " ".join(after.strip(" ,:-.").split())[:120] or "Paquete"
+        item = {
+            "comprador_nombre": name,
+            "comprador_telefono": phone,
+            "contenido": content,
+            "comprador_zona": detect_zone(seg),
+        }
+        if weight and weight > 0:
+            item["peso_kg"] = weight
+        out.append(item)
+        if len(out) >= MAX_ITEMS_PER_PICKUP:
+            break
+    return out
 
 
 def extract_delivery_fields(text: str, current_state: str, existing: dict) -> tuple[dict, bool]:

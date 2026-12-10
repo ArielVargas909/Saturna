@@ -1,11 +1,12 @@
 import logging
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.phone import normalize_phone
 from app.core.text import title_name
+from app.core.timeutil import utcnow
 from app.models import AIConversation, Package, Tenant, User
 from app.modules.ai_agent import llm, logistics_tools, offline, session_store, state_machine, tools
 from app.modules.logistics.models import Courier, Seller
@@ -15,6 +16,29 @@ log = logging.getLogger("saturna.agent")
 LIMIT_MSG = "Por ahora no puedo atender más consultas automáticas este mes. Acércate a ventanilla, por favor."
 NO_PKG_MSG = "No encuentro paquetes asociados a tu número. Revisa que sea el mismo que dejaste en la paquetería."
 MEMORY_TURNS = 6
+# Vendedores y repartidores son clientes de la plataforma Saturna (no de una paquetería): sus mensajes
+# no consumen el cupo de IA del plan de ninguna paquetería, sino un cupo global de la plataforma.
+PLATFORM_ROLES = ("seller", "courier")
+PLATFORM_LIMIT_MSG = (
+    "Estamos con mucha demanda en este momento. Un asesor de Saturna te escribirá en breve para coordinar tu envío."
+)
+
+
+def _month_start():
+    now = utcnow()
+    return now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+
+
+def platform_ai_limit_reached(db: Session) -> bool:
+    limit = int(get_settings().platform_ai_monthly_limit or 0)
+    if limit <= 0:
+        return False
+    used = db.scalar(
+        select(func.count(AIConversation.id)).where(
+            AIConversation.role.in_(PLATFORM_ROLES), AIConversation.created_at >= _month_start()
+        )
+    )
+    return int(used or 0) >= limit
 
 
 def resolve_context(
@@ -197,20 +221,23 @@ def handle_message(
             "session_id": session_id,
         }
 
-    if tenants.limit_reached(db, tenant, "ai_queries"):
+    is_platform_chat = ctx.role in PLATFORM_ROLES
+    limit_hit = platform_ai_limit_reached(db) if is_platform_chat else tenants.limit_reached(db, tenant, "ai_queries")
+    if limit_hit:
+        limit_reply = PLATFORM_LIMIT_MSG if is_platform_chat else LIMIT_MSG
         db.add(
             AIConversation(
                 tenant_id=tenant.id,
                 phone=phone,
                 role=ctx.role,
                 user_message=text,
-                reply=LIMIT_MSG,
+                reply=limit_reply,
                 tools_used=[],
             )
         )
         db.commit()
         return {
-            "reply": LIMIT_MSG,
+            "reply": limit_reply,
             "outbox": [],
             "role": ctx.role,
             "tools": [],
@@ -255,7 +282,8 @@ def handle_message(
     if s.session_isolation_enabled:
         session_store.append_turn(db, session_id, phone, text, reply)
 
-    tenants.increment(db, tenant.id, "ai_queries")
+    if not is_platform_chat:
+        tenants.increment(db, tenant.id, "ai_queries")
     db.add(
         AIConversation(
             tenant_id=tenant.id,

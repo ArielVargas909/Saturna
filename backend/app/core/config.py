@@ -53,9 +53,25 @@ class Settings(BaseSettings):
     session_max_messages: int = 50
     state_pause_hours: float = 2.0
     courier_form_url: str = "https://saturna-app.onrender.com/#/postular-repartidor"
+    # Portal web del repartidor (ver pedidos, generar el QR de ingreso y escanear el QR del cliente).
+    # Vacío = se deduce de COURIER_FORM_URL cambiando la ruta por #/courier
+    courier_portal_url: str = ""
     superadmin_jwt_secret: str = Field(default="", validation_alias="SUPERADMIN_JWT_SECRET")
     # Referencia interna de tipo de cambio (Bs/USD); nunca se muestra al usuario final
     internal_usd_bob_rate: float = 12.10
+
+    # Modelo económico (ajustable sin tocar código; ver docs/VIABILIDAD_ECONOMICA.md)
+    commission_pickup_bs: float = Field(default=3.0, ge=0)
+    commission_delivery_bs: float = Field(default=3.0, ge=0)
+    # Cupo mensual de mensajes IA de vendedores y repartidores, pagado por la plataforma (0 = sin tope)
+    platform_ai_monthly_limit: int = Field(default=5000, ge=0)
+    # Supuestos de costo para el cálculo de viabilidad (verificar con tarifas vigentes)
+    cost_whatsapp_template_usd: float = 0.012
+    cost_llm_message_usd: float = 0.0005
+    cost_fixed_monthly_bs: float = 300.0
+    whatsapp_templates_per_pickup: float = 3.0
+    whatsapp_templates_per_package: float = 1.0
+    ai_messages_per_order: float = 8.0
 
     # Modelo de lenguaje (vacío = agente offline por reglas; soporta Gemini y Anthropic)
     llm_api_key: str = ""

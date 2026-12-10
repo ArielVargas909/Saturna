@@ -32,10 +32,42 @@ DELIVERY_BASE_BIKE_BS = Decimal("10.00")
 DELIVERY_DISTANCE_PER_KM_BS = Decimal("2.00")
 DELIVERY_NIGHT_SURCHARGE_BS = Decimal("4.00")
 
-# Comisiones de plataforma (separadas de paquetería y repartidor)
+# Comisiones de plataforma (separadas de paquetería y repartidor).
+# Valores por defecto; se ajustan sin tocar código con COMMISSION_PICKUP_BS / COMMISSION_DELIVERY_BS en .env
 COMMISSION_PICKUP_BS = Decimal("3.00")
 COMMISSION_DELIVERY_BS = Decimal("3.00")
 COMMISSION_RECEPTION_BS = Decimal("0.00")
+
+# Topes de cordura: evitan cotizaciones absurdas si un dato se interpreta mal (p. ej. un teléfono como cantidad)
+MAX_ITEMS_PER_PICKUP = 50
+MAX_EXTRA_KM = 40.0
+MAX_WEIGHT_KG = 150.0
+
+
+def commission_pickup_bs() -> Decimal:
+    from app.core.config import get_settings
+
+    return _q(Decimal(str(get_settings().commission_pickup_bs)))
+
+
+def commission_delivery_bs() -> Decimal:
+    from app.core.config import get_settings
+
+    return _q(Decimal(str(get_settings().commission_delivery_bs)))
+
+
+def check_pickup_limits(*, num_items: int = 1, extra_km: float = 0.0, weight_kg: float = 1.0) -> str | None:
+    """Devuelve un mensaje amable si algún dato está fuera de rango (o None si todo es razonable)."""
+    if int(num_items or 1) > MAX_ITEMS_PER_PICKUP:
+        return (
+            f"Para más de {MAX_ITEMS_PER_PICKUP} paquetes en un solo recojo coordinamos un envío especial. "
+            "¿Me confirmas cuántos paquetes son en realidad?"
+        )
+    if float(extra_km or 0) > MAX_EXTRA_KM:
+        return "Esa distancia está fuera de nuestra zona de cobertura en La Paz y El Alto. ¿Me confirmas la dirección?"
+    if float(weight_kg or 0) > MAX_WEIGHT_KG:
+        return "Ese peso es muy alto para un recojo en moto. ¿Me confirmas cuántos kilos pesa en total?"
+    return None
 
 
 def _q(amount: Decimal) -> Decimal:
@@ -92,7 +124,7 @@ def quote_pickup(
     courier_fee_bs = _q(base_bs + distance_bs + weight_volume_bs + batch_bs + window_bs)
     center_bs = _q(Decimal(str(center_fee_bs or 0)))
     opt_delivery_bs = _q(Decimal(str(optional_delivery_fee_bs or 0)))
-    commission_bs = COMMISSION_PICKUP_BS
+    commission_bs = commission_pickup_bs()
     total_bs = _q(courier_fee_bs + center_bs + opt_delivery_bs + commission_bs)
 
     return {
@@ -153,7 +185,7 @@ def quote_delivery(
 
     courier_fee_bs = _q(base_bs + distance_bs + night_bs)
     center_bs = _q(Decimal(str(center_fee_bs or 0)))
-    commission_bs = COMMISSION_DELIVERY_BS
+    commission_bs = commission_delivery_bs()
     total_bs = _q(courier_fee_bs + center_bs + commission_bs)
 
     return {

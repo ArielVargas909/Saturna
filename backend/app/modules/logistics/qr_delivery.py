@@ -23,7 +23,7 @@ from app.modules.logistics.models import (
     PinToken,
     PlatformCommission,
 )
-from app.modules.logistics.pricing import COMMISSION_DELIVERY_BS
+from app.modules.logistics.pricing import commission_delivery_bs
 from app.modules.notifications import whatsapp
 from app.modules.packages import service as pkgs
 from app.modules.qr import service as qr_service
@@ -74,7 +74,7 @@ def _record_delivery_commission(db: Session, delivery: Delivery, req: DeliveryRe
         order_id=delivery.id,
         package_id=delivery.package_id,
         order_code=req.code,
-        commission_bs=COMMISSION_DELIVERY_BS,
+        commission_bs=req.platform_commission_bs or commission_delivery_bs(),
         courier_fee_bs=req.courier_fee_bs,
         center_fee_bs=req.center_fee_bs,
     )

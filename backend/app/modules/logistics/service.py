@@ -55,6 +55,18 @@ def _clean_phone(raw: str) -> str:
         raise HTTPException(422, str(exc)) from None
 
 
+def courier_portal_link(courier_phone: str = "") -> str:
+    """Enlace al portal del repartidor, con su teléfono ya escrito para que solo pida el código de acceso."""
+    s = get_settings()
+    base = (s.courier_portal_url or "").strip()
+    if not base:
+        root = (s.courier_form_url or "").split("#", 1)[0].rstrip("/")
+        base = f"{root}/#/courier" if root else "/#/courier"
+    digits = "".join(ch for ch in (courier_phone or "") if ch.isdigit())
+    local = digits[-8:] if len(digits) >= 8 else digits
+    return f"{base}?tel={local}" if local else base
+
+
 def is_courier_eligible(courier: Courier, now=None) -> tuple[bool, str]:
     now = now or utcnow()
     if courier.status != "activo":
@@ -329,6 +341,15 @@ def create_pickup_order(
         )
 
     effective_num_items = max(int(num_items or 1), len(normalized_items) or 1)
+    if limit_msg := pricing.check_pickup_limits(num_items=effective_num_items, extra_km=extra_km, weight_kg=weight_kg):
+        raise HTTPException(422, limit_msg)
+
+    # Paquetería de destino: si el nombre coincide con una paquetería registrada, el pedido queda a su nombre
+    # (así solo ella puede escanear el QR de ingreso y lo ve en su panel operativo)
+    dest_tenant = intake_qr.resolve_destination_tenant(db, dest_name)
+    if dest_tenant is not None:
+        tenant_id = dest_tenant.id
+        dest_name = dest_tenant.name
 
     quote = pricing.quote_pickup(
         seller_type=seller_type,
@@ -487,7 +508,8 @@ def assign_pickup_courier(
         f"Nuevo pedido de RECOJO #{pickup.id} ({req.code}): recoge en {req.pickup_address} ({req.pickup_zone}), "
         f"vendedor {req.seller_name} ({req.seller_phone}), {req.num_items} artículo(s). "
         f"Llevar a: {req.destination_center_name}. Envía foto del paquete en puerta al recoger y muestra el QR "
-        "de ingreso al encargado al dejarlo.",
+        "de ingreso al encargado al dejarlo.\n"
+        f"Mira el estado de tu pedido y genera tu QR de ingreso aquí: {courier_portal_link(courier.phone)}",
     )
     if get_settings().feature_intake_qr:
         intake_qr.send_intake_qr_to_courier(db, pickup, courier)
@@ -614,7 +636,8 @@ def assign_delivery_courier(
         courier.phone,
         f"Nuevo pedido de ENTREGA #{delivery.id} ({req.code}): entrega en {req.delivery_address} "
         f"({req.delivery_zone}), cliente {req.buyer_name or 'Cliente'} ({req.buyer_phone}). "
-        "Recuerda enviar foto al retirar y escanear el QR del cliente al entregar.",
+        "Recuerda enviar foto al retirar y escanear el QR del cliente al entregar.\n"
+        f"Mira el estado de tu pedido y escanea el QR del cliente aquí: {courier_portal_link(courier.phone)}",
     )
     return delivery
 
@@ -693,7 +716,7 @@ def record_transfer_evidence(
                         order_kind="recojo",
                         order_id=order.id,
                         order_code=order.request.code,
-                        commission_bs=pricing.COMMISSION_PICKUP_BS,
+                        commission_bs=order.request.platform_commission_bs or pricing.commission_pickup_bs(),
                         courier_fee_bs=order.request.courier_fee_bs,
                         center_fee_bs=order.request.center_fee_bs,
                     )
@@ -887,6 +910,7 @@ def get_courier_orders(db: Session, courier_phone: str) -> dict:
         "promedio": courier.avg_rating,
         "recojos": pickup_items,
         "entregas": delivery_items,
+        "link_portal": courier_portal_link(courier.phone),
     }
 
 
