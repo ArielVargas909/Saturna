@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ErrorNote, Loading } from "../../components/ui";
 import { api } from "../../lib/api";
 import { pickupLabel } from "../../lib/format";
-import { partnerOpsApi, type IntakeIssueResult } from "./api";
+import { partnerOpsApi, type IntakeIssueResult, type PartnerOpsOverview } from "./api";
 
 export default function PartnerOpsPage() {
   const qc = useQueryClient();
@@ -95,21 +95,26 @@ export default function PartnerOpsPage() {
         ) : (
           <div className="mt-2 space-y-2">
             {pending.map((r) => (
-              <div
-                key={r.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 p-2.5 text-xs"
-              >
-                <span>
-                  <strong className="font-mono">{r.code}</strong> · {r.seller_name} · {r.num_items} paquete(s) ·{" "}
-                  {r.courier_name ? `repartidor ${r.courier_name}` : "sin repartidor"} · {pickupLabel(r.status)}
-                </span>
-                <button
-                  onClick={() => issueMut.mutate(r.id)}
-                  disabled={issueMut.isPending}
-                  className="rounded-lg bg-brand-900 px-3 py-1 text-[11px] font-bold text-white"
-                >
-                  QR para este recojo
-                </button>
+              <div key={r.id} className="rounded-lg border border-slate-100 p-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    <strong className="font-mono">{r.code}</strong> · {r.seller_name} · {r.num_items} paquete(s) ·{" "}
+                    {r.courier_name ? `repartidor ${r.courier_name}` : "sin repartidor"} · {pickupLabel(r.status)}
+                    {r.programado_para && (
+                      <span className="ml-1 rounded-full bg-violet-100 px-2 py-0.5 font-bold text-violet-800">
+                        🗓️ {r.programado_para}
+                      </span>
+                    )}
+                  </span>
+                  <button
+                    onClick={() => issueMut.mutate(r.id)}
+                    disabled={issueMut.isPending}
+                    className="rounded-lg bg-brand-900 px-3 py-1 text-[11px] font-bold text-white"
+                  >
+                    QR para este recojo
+                  </button>
+                </div>
+                {r.verificacion && <VerificationBox v={r.verificacion} />}
               </div>
             ))}
           </div>
@@ -184,6 +189,47 @@ export default function PartnerOpsPage() {
           </table>
         </div>
       </section>
+    </div>
+  );
+}
+
+const TRUST_STYLE: Record<string, string> = {
+  nuevo: "bg-amber-100 text-amber-800",
+  con_historial: "bg-sky-100 text-sky-800",
+  confiable: "bg-emerald-100 text-emerald-800",
+  revisar: "bg-rose-100 text-rose-800",
+};
+
+const TRUST_TEXT: Record<string, string> = {
+  nuevo: "Vendedor nuevo",
+  con_historial: "Con historial",
+  confiable: "Vendedor confiable",
+  revisar: "Revisar: tiene incidentes",
+};
+
+/** Antifraude: lo que la paquetería revisa antes de recibir un paquete. */
+function VerificationBox({ v }: { v: NonNullable<PartnerOpsOverview["recojos_entrantes"][number]["verificacion"]> }) {
+  const c = v.repartidor;
+  return (
+    <div className="mt-2 grid gap-2 rounded-lg bg-slate-50 p-2 text-[11px] text-slate-600 sm:grid-cols-2">
+      <p>
+        <span className={`rounded-full px-2 py-0.5 font-bold ${TRUST_STYLE[v.vendedor.nivel] ?? ""}`}>
+          {TRUST_TEXT[v.vendedor.nivel] ?? v.vendedor.nivel}
+        </span>{" "}
+        {v.vendedor.recojos_completados} recojos completados · {v.vendedor.incidentes} incidentes · WhatsApp verificado
+      </p>
+      <p>
+        {c ? (
+          <>
+            {c.aprobado && c.documentos_completos ? "✅" : "⚠️"} {c.nombre} ({c.telefono}) · {c.vehiculo} · ★{" "}
+            {c.calificacion.toFixed(1)} · docs: {c.documentos.join(", ") || "ninguno"}
+            {v.tomado_por === "repartidor" ? " · tomó el pedido él mismo" : ""}
+          </>
+        ) : (
+          "Aún ningún repartidor tomó este pedido."
+        )}
+      </p>
+      <p className="sm:col-span-2 text-slate-500">{v.como_se_confirma}</p>
     </div>
   );
 }

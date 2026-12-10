@@ -7,8 +7,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
-from app.core.deps import DB
-from app.core.timeutil import utcnow
+from app.core.deps import DB, CurrentUser
+from app.core.timeutil import parse_pickup_datetime_utc, utcnow
 from app.models import Tenant
 from app.modules.logistics import partners as partners_svc
 from app.modules.logistics import pricing, qr_delivery, service
@@ -41,10 +41,20 @@ from app.modules.logistics.schemas import (
     ValidateDeliveryPINIn,
     ValidateDeliveryQRIn,
 )
-from app.modules.logistics.superadmin_auth import CurrentSuperAdmin
+from app.modules.logistics.superadmin_auth import CurrentCourier, CurrentSuperAdmin
 from app.modules.qr import service as qr_service
 
 router = APIRouter(tags=["logistics"])
+
+
+def _parse_local_schedule(raw: str):
+    """'AAAA-MM-DD HH:MM' en hora de Bolivia → UTC ingenuo (None si viene vacío)."""
+    if not (raw or "").strip():
+        return None
+    dt = parse_pickup_datetime_utc("", iso_hint=raw)
+    if dt is None:
+        raise HTTPException(422, "Fecha y hora programada inválida: usa el formato AAAA-MM-DD HH:MM (hora de Bolivia).")
+    return dt
 
 
 def _require_flag(flag_attr: str, label: str) -> None:
@@ -105,7 +115,7 @@ def list_partners(db: DB, zone: str = "", weight_kg: float = 1.0, q: str = ""):
 
 # ---------------- Vendedor & Recojos (Primera Milla) ----------------
 @router.post("/logistics/sellers", status_code=201)
-def register_seller(data: SellerRegisterIn, db: DB):
+def register_seller(data: SellerRegisterIn, db: DB, _user: CurrentUser):
     _require_flag("feature_first_mile_pickup", "recojo primera milla")
     s = service.register_seller(db, **data.model_dump())
     return {
@@ -120,7 +130,7 @@ def register_seller(data: SellerRegisterIn, db: DB):
 
 
 @router.post("/logistics/pickups", status_code=201)
-def create_pickup(data: PickupCreateIn, db: DB):
+def create_pickup(data: PickupCreateIn, db: DB, _user: CurrentUser):
     _require_flag("feature_first_mile_pickup", "recojo primera milla")
     req, pickup, quote = service.create_pickup_order(
         db,
@@ -148,6 +158,7 @@ def create_pickup(data: PickupCreateIn, db: DB):
         items=[i.model_dump() for i in data.items],
         center_fee_bs=data.center_fee_bs,
         optional_delivery_fee_bs=data.optional_delivery_fee_bs,
+        scheduled_at=_parse_local_schedule(data.scheduled_at_local),
     )
     out = {
         "pickup_id": pickup.id,
@@ -165,7 +176,7 @@ def create_pickup(data: PickupCreateIn, db: DB):
 
 # ---------------- Entregas a domicilio (Última Milla) ----------------
 @router.post("/logistics/deliveries", status_code=201)
-def create_delivery(data: DeliveryCreateIn, db: DB):
+def create_delivery(data: DeliveryCreateIn, db: DB, _user: CurrentUser):
     _require_flag("feature_last_mile_delivery", "entrega última milla")
     req, delivery, quote = service.create_delivery_order(
         db,
@@ -179,6 +190,7 @@ def create_delivery(data: DeliveryCreateIn, db: DB):
         package_id=data.package_id,
         package_code=data.package_code,
         center_fee_bs=data.center_fee_bs,
+        scheduled_at=_parse_local_schedule(data.scheduled_at_local),
     )
     return {
         "delivery_id": delivery.id,
@@ -191,12 +203,12 @@ def create_delivery(data: DeliveryCreateIn, db: DB):
 
 
 @router.post("/logistics/deliveries/validate-qr")
-def validate_delivery_qr(data: ValidateDeliveryQRIn, db: DB):
+def validate_delivery_qr(data: ValidateDeliveryQRIn, db: DB, courier: CurrentCourier):
     _require_flag("feature_last_mile_delivery", "entrega última milla")
     res = qr_delivery.validate_qr_for_delivery(
         db,
         delivery_id=data.delivery_id,
-        courier_phone=data.courier_phone,
+        courier_phone=courier.phone,
         token=data.token,
     )
     if not res.get("ok"):
@@ -205,25 +217,29 @@ def validate_delivery_qr(data: ValidateDeliveryQRIn, db: DB):
 
 
 @router.post("/logistics/deliveries/{delivery_id}/backup-pin")
-def create_backup_pin(delivery_id: int, db: DB, buyer_phone: str = ""):
+def create_backup_pin(delivery_id: int, db: DB, _user: CurrentUser, buyer_phone: str = ""):
+    """La paquetería genera un PIN de respaldo: se envía SOLO al WhatsApp del cliente (nunca se devuelve aquí,
+    así ni el personal ni el repartidor pueden cerrar la entrega sin el cliente)."""
     _require_flag("feature_last_mile_delivery", "entrega última milla")
     res = qr_delivery.generate_backup_pin(
         db,
         delivery_id=delivery_id,
         buyer_phone=buyer_phone or None,
+        send_to_buyer=True,
     )
     if not res.get("ok"):
         raise HTTPException(400, res.get("error", "No se pudo generar el PIN"))
+    res.pop("pin", None)
     return res
 
 
 @router.post("/logistics/deliveries/validate-pin")
-def validate_delivery_pin(data: ValidateDeliveryPINIn, db: DB):
+def validate_delivery_pin(data: ValidateDeliveryPINIn, db: DB, courier: CurrentCourier):
     _require_flag("feature_last_mile_delivery", "entrega última milla")
     res = qr_delivery.validate_pin_for_delivery(
         db,
         delivery_id=data.delivery_id,
-        courier_phone=data.courier_phone,
+        courier_phone=courier.phone,
         pin=data.pin,
     )
     if not res.get("ok"):
@@ -249,13 +265,16 @@ def register_courier(data: CourierRegisterIn, db: DB):
 
 
 @router.post("/logistics/evidence", status_code=201)
-def submit_evidence(data: EvidenceIn, db: DB):
+def submit_evidence(data: EvidenceIn, db: DB, courier: CurrentCourier):
+    """Solo el repartidor autenticado registra evidencia, y solo de SUS pedidos (antes era público)."""
     _require_flag("feature_couriers", "repartidores")
-    return service.record_transfer_evidence(db, **data.model_dump())
+    payload = data.model_dump()
+    payload["courier_phone"] = courier.phone
+    return service.record_transfer_evidence(db, **payload)
 
 
 @router.post("/logistics/ratings", status_code=201)
-def submit_rating(data: RatingIn, db: DB):
+def submit_rating(data: RatingIn, db: DB, _user: CurrentUser):
     _require_flag("feature_couriers", "repartidores")
     return service.rate_courier(db, **data.model_dump())
 

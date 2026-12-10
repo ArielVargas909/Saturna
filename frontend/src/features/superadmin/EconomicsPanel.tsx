@@ -6,7 +6,7 @@ import { superAdminApi, type EconomicsParams } from "./api";
 const bs = (n: number) =>
   `Bs ${n.toLocaleString("es-BO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-const FIELDS: { key: keyof EconomicsParams; label: string; step: number; hint?: string }[] = [
+const FIELDS: { key: Exclude<keyof EconomicsParams, "modo_cobro">; label: string; step: number; hint?: string }[] = [
   { key: "recojos_mes", label: "Recojos por mes", step: 10 },
   {
     key: "paquetes_por_recojo",
@@ -20,7 +20,12 @@ const FIELDS: { key: keyof EconomicsParams; label: string; step: number; hint?: 
     step: 0.05,
     hint: "0 a 1 (0,3 = 30 %)",
   },
-  { key: "suscripciones_basico", label: "Paqueterías en plan Básico", step: 1 },
+  {
+    key: "suscripciones_basico",
+    label: "Paqueterías en plan Básico",
+    step: 1,
+    hint: "Recomendado: 0 el primer año (gratis para atraerlas)",
+  },
   { key: "suscripciones_premium", label: "Paqueterías en plan Premium", step: 1 },
   {
     key: "costo_equipo_bs",
@@ -35,9 +40,10 @@ export default function EconomicsPanel() {
     recojos_mes: 300,
     paquetes_por_recojo: 2,
     porcentaje_entrega: 0.3,
-    suscripciones_basico: 2,
-    suscripciones_premium: 1,
+    suscripciones_basico: 0,
+    suscripciones_premium: 0,
     costo_equipo_bs: 0,
+    modo_cobro: "",
   });
   const q = useQuery({
     queryKey: ["superadmin-economics", params],
@@ -64,6 +70,19 @@ export default function EconomicsPanel() {
             />
           </Field>
         ))}
+        <Field label="Modelo de cobro" hint="Vacío = el configurado en el servidor">
+          <select
+            className="input"
+            value={params.modo_cobro}
+            onChange={(e) =>
+              setParams((cur) => ({ ...cur, modo_cobro: e.target.value as EconomicsParams["modo_cobro"] }))
+            }
+          >
+            <option value="">Configurado ({q.data?.proyeccion.modo_cobro ?? "…"})</option>
+            <option value="prepago">Prepago por paquete (recomendado)</option>
+            <option value="comision">Comisión Bs 3 cobrada por el repartidor</option>
+          </select>
+        </Field>
       </section>
       <ErrorNote error={q.error} />
       {!p ? (
@@ -72,12 +91,9 @@ export default function EconomicsPanel() {
         <>
           <section className="grid gap-3 sm:grid-cols-4">
             {[
-              ["Ingresos por comisiones", bs(p.mensual.ingreso_comisiones_bs)],
-              ["Ingresos por suscripciones", bs(p.mensual.ingreso_suscripciones_bs)],
-              [
-                "Costos (variables + fijos)",
-                bs(p.mensual.costo_variable_bs + p.mensual.costo_fijo_bs),
-              ],
+              [`Ingresos (${p.modo_cobro})`, bs(p.mensual.ingreso_servicio_bs + p.mensual.ingreso_suscripciones_bs)],
+              ["Impuestos (IVA + IT)", bs(p.mensual.impuestos_bs)],
+              ["Costos (variables + fijos)", bs(p.mensual.costo_variable_bs + p.mensual.costo_fijo_bs)],
               ["Utilidad mensual", bs(p.mensual.utilidad_bs)],
             ].map(([label, value], i) => (
               <div
@@ -96,26 +112,71 @@ export default function EconomicsPanel() {
             ))}
           </section>
           <section className="rounded-2xl border border-slate-200 bg-white p-4 text-sm">
-            <h2 className="mb-2 text-base font-bold">Punto de equilibrio</h2>
-            <p>
-              Con estas suscripciones necesitas <b>{p.punto_equilibrio_recojos_mes ?? "—"}</b>{" "}
-              recojos al mes para cubrir los costos fijos
-              {params.costo_equipo_bs > 0 ? " y el pago al equipo" : ""}. Sin ninguna suscripción
-              harían falta <b>{p.punto_equilibrio_sin_suscripciones ?? "—"}</b>.
+            <h2 className="mb-2 text-base font-bold">Un recojo, en bolivianos</h2>
+            <table className="w-full max-w-md text-left text-xs">
+              <tbody>
+                {[
+                  ["Ingreso de Saturna", p.por_pedido.ingreso_bruto_por_recojo_bs],
+                  ["Impuestos (IVA 13 % + IT 3 %)", -p.por_pedido.impuestos_bs],
+                  [`WhatsApp (${p.por_pedido.mensajes_whatsapp} mensajes)`, -p.por_pedido.whatsapp_bs],
+                  ["IA (Gemini)", -p.por_pedido.ia_bs],
+                  ["Cobranza perdida (efectivo)", -p.por_pedido.cobranza_perdida_bs],
+                ].map(([label, v]) => (
+                  <tr key={String(label)} className="border-b border-slate-100">
+                    <td className="py-1">{label}</td>
+                    <td className="py-1 text-right font-mono">{bs(Number(v))}</td>
+                  </tr>
+                ))}
+                <tr className="font-bold">
+                  <td className="py-1">Contribución por recojo</td>
+                  <td className="py-1 text-right font-mono">{bs(p.por_pedido.contribucion_por_recojo_bs)}</td>
+                </tr>
+              </tbody>
+            </table>
+            <p className="mt-3">
+              Punto de equilibrio: <b>{p.punto_equilibrio_recojos_mes ?? "—"}</b> recojos al mes
+              {params.costo_equipo_bs > 0 ? " (incluye el pago al equipo)" : ""}.
             </p>
-            <p className="mt-2 text-slate-600">
-              Margen por recojo: {bs(p.por_pedido.margen_recojo_bs)} · por entrega a domicilio:{" "}
-              {bs(p.por_pedido.margen_entrega_bs)} · costo variable por recojo:{" "}
-              {bs(p.por_pedido.costo_variable_recojo_bs)} (WhatsApp + IA).
+          </section>
+          <section className="rounded-2xl border border-slate-200 bg-white p-4 text-sm">
+            <h2 className="mb-2 text-base font-bold">Comparación de modelos de cobro</h2>
+            <table className="w-full text-left text-xs">
+              <thead className="border-b text-slate-500">
+                <tr>
+                  <th className="py-1.5 pr-2">Modelo</th>
+                  <th className="py-1.5 pr-2 text-right">Ingreso por recojo</th>
+                  <th className="py-1.5 pr-2 text-right">Contribución por recojo</th>
+                  <th className="py-1.5 pr-2 text-right">Equilibrio (recojos/mes)</th>
+                  <th className="py-1.5 pr-2">Riesgo de cobranza</th>
+                </tr>
+              </thead>
+              <tbody>
+                {p.comparacion_modelos.map((c) => (
+                  <tr key={c.modo} className="border-b border-slate-100">
+                    <td className="py-1.5 pr-2 font-semibold">
+                      {c.modo === "prepago" ? "Prepago por paquete" : "Comisión en efectivo"}
+                    </td>
+                    <td className="py-1.5 pr-2 text-right">{bs(c.ingreso_bruto_por_recojo_bs)}</td>
+                    <td className="py-1.5 pr-2 text-right font-bold">{bs(c.contribucion_por_recojo_bs)}</td>
+                    <td className="py-1.5 pr-2 text-right">{c.punto_equilibrio_recojos_mes ?? "—"}</td>
+                    <td className="py-1.5 pr-2">{c.riesgo_cobranza ? "Sí (el repartidor debe la comisión)" : "No"}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="mt-2 text-xs text-slate-500">
+              Desde el 1-oct-2026 WhatsApp cobra también las respuestas del bot (USD 0,0113 c/u tras 1.000 gratis al
+              mes), por eso cada mensaje cuenta.
             </p>
           </section>
           {m && (
             <section className="rounded-2xl border border-slate-200 bg-white p-4 text-sm">
               <h2 className="mb-2 text-base font-bold">Mes real ({m.mes})</h2>
               <p>
-                {m.recojos} recojos y {m.entregas} entregas registradas · comisiones{" "}
-                {bs(m.ingreso_comisiones_bs)} · suscripciones {bs(m.ingreso_suscripciones_bs)} ·
-                utilidad estimada {bs(m.utilidad_estimada_bs)}
+                {m.recojos} recojos y {m.entregas} entregas · créditos usados{" "}
+                {bs(m.ingreso_creditos_consumidos_bs)} (vendidos {bs(m.creditos_vendidos_bs)}) · comisiones{" "}
+                {bs(m.ingreso_comisiones_bs)} · suscripciones {bs(m.ingreso_suscripciones_bs)} · utilidad
+                estimada {bs(m.utilidad_estimada_bs)}
               </p>
             </section>
           )}

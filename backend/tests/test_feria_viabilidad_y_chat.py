@@ -179,11 +179,19 @@ def test_simulate_audio_endpoint(client, monkeypatch):
 
 def test_economics_model_and_endpoint(client):
     sim = economics.simulate(pickups_per_month=300, packages_per_pickup=2, delivery_share=0.3,
-                             basic_subscriptions=0, premium_subscriptions=0)
+                             basic_subscriptions=0, premium_subscriptions=0, billing_mode="comision")
     m = sim["mensual"]
     assert m["ingreso_comisiones_bs"] == 300 * 3 + 180 * 3
-    assert m["utilidad_bs"] == round(m["ingreso_comisiones_bs"] - m["costo_variable_bs"] - m["costo_fijo_bs"], 2)
+    assert m["utilidad_bs"] == round(
+        m["ingreso_comisiones_bs"] - m["impuestos_bs"] - m["costo_variable_bs"] - m["costo_fijo_bs"], 2
+    )
     assert sim["por_pedido"]["margen_recojo_bs"] > 0 and sim["punto_equilibrio_sin_suscripciones"] > 0
+    # El prepago deja más por recojo que la comisión cobrada en efectivo (sin pérdidas de cobranza)
+    comp = {c["modo"]: c for c in sim["comparacion_modelos"]}
+    assert comp["prepago"]["contribucion_por_recojo_bs"] > comp["comision"]["contribucion_por_recojo_bs"]
+    assert comp["prepago"]["punto_equilibrio_recojos_mes"] < comp["comision"]["punto_equilibrio_recojos_mes"]
+    # WhatsApp cobra las respuestas del bot desde oct-2026: el costo por recojo ya no es despreciable
+    assert sim["por_pedido"]["whatsapp_bs"] > 1
     with SessionLocal() as db:
         admin = create_superadmin_account(db, email="eco@saturna.com", name="Eco", password="SuperPassword2026!")
         token = create_superadmin_token(admin.id)
@@ -191,7 +199,7 @@ def test_economics_model_and_endpoint(client):
     r = client.get("/superadmin/economics?recojos_mes=100&costo_equipo_bs=2750",
                    headers={"Authorization": f"Bearer {token}"})
     assert r.status_code == 200 and "mes_actual" in r.json()
-    assert r.json()["proyeccion"]["mensual"]["costo_fijo_bs"] == 300 + 2750
+    assert r.json()["proyeccion"]["mensual"]["costo_fijo_bs"] == get_settings().cost_fixed_monthly_bs + 2750
 
 
 def test_commission_is_configurable(monkeypatch):

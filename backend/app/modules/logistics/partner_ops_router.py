@@ -13,8 +13,10 @@ from sqlalchemy.orm import selectinload
 
 from app.core.config import get_settings
 from app.core.deps import DB, CurrentTenant, CurrentUser
+from app.core.timeutil import to_local
 from app.models import Package
 from app.modules.logistics import intake_qr
+from app.modules.logistics import service as log_svc
 from app.modules.logistics.models import Courier, Delivery, DeliveryRequest, Pickup, PickupRequest
 
 router = APIRouter(prefix="/partner-ops", tags=["partner-ops"])
@@ -31,6 +33,24 @@ class IntakeScanIn(BaseModel):
 
 class IntakeIssueIn(BaseModel):
     pickup_id: int | None = None
+
+
+def _courier_check(c: Courier | None) -> dict | None:
+    """Datos del repartidor para que la paquetería confirme que es quien dice ser antes de entregarle algo."""
+    if c is None:
+        return None
+    docs = {d.doc_type for d in c.documents}
+    return {
+        "nombre": c.name,
+        "telefono": c.phone,
+        "vehiculo": c.vehicle_type,
+        "estado": c.status,
+        "aprobado": c.status == "activo",
+        "documentos": sorted(docs),
+        "documentos_completos": {"ci", "rejap", "vehiculo"} <= docs,
+        "calificacion": round(c.avg_rating or 0, 1),
+        "calificaciones": c.rating_count,
+    }
 
 
 @router.post("/intake-qr/issue")
@@ -136,6 +156,20 @@ def partner_ops_overview(db: DB, tenant: CurrentTenant, _user: CurrentUser):
                 "seller_name": pk.request.seller_name,
                 "intake_qr_validated": pk.intake_qr_validated_at is not None,
                 "courier_name": pk.courier.name if pk.courier else None,
+                # Fecha y hora exacta pedida por el vendedor (hora de Bolivia)
+                "programado_para": (
+                    to_local(pk.request.scheduled_at).strftime("%d/%m/%Y %H:%M") if pk.request.scheduled_at else None
+                ),
+                # Antifraude: lo que la paquetería revisa antes de recibir el paquete
+                "verificacion": {
+                    "vendedor": log_svc.seller_trust(db, pk.request.seller_id, pk.request.seller_phone),
+                    "repartidor": _courier_check(pk.courier),
+                    "tomado_por": pk.claimed_via or None,
+                    "como_se_confirma": (
+                        "El paquete solo queda ingresado cuando TÚ generas el QR de ingreso y el repartidor asignado "
+                        "lo escanea aquí. Un QR de otra paquetería o de otro repartidor se rechaza."
+                    ),
+                },
                 "paquetes_detalle": [
                     {
                         "buyer_name": it.buyer_name,
@@ -160,6 +194,10 @@ def partner_ops_overview(db: DB, tenant: CurrentTenant, _user: CurrentUser):
                 "delivery_zone": d.request.delivery_zone,
                 "courier_name": d.courier.name if d.courier else None,
                 "validation_method": d.validation_method,
+                "programado_para": (
+                    to_local(d.request.scheduled_at).strftime("%d/%m/%Y %H:%M") if d.request.scheduled_at else None
+                ),
+                "verificacion": {"repartidor": _courier_check(d.courier), "tomado_por": d.claimed_via or None},
                 "created_at": d.created_at,
             }
             for d in deliveries

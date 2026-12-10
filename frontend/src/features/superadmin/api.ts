@@ -181,28 +181,45 @@ export interface EconomicsParams {
   suscripciones_basico: number;
   suscripciones_premium: number;
   costo_equipo_bs: number;
+  modo_cobro?: "" | "prepago" | "comision";
+}
+
+export interface UnitEconomics {
+  modo: "prepago" | "comision";
+  ingreso_bruto_por_recojo_bs: number;
+  impuestos_bs: number;
+  mensajes_whatsapp: number;
+  whatsapp_bs: number;
+  ia_bs: number;
+  cobranza_perdida_bs: number;
+  costo_variable_recojo_bs: number;
+  contribucion_por_recojo_bs: number;
 }
 
 export interface EconomicsResult {
   proyeccion: {
-    supuestos: Record<string, number>;
-    por_pedido: {
-      costo_variable_recojo_bs: number;
-      costo_variable_entrega_bs: number;
-      margen_recojo_bs: number;
-      margen_entrega_bs: number;
-      margen_por_recojo_con_entregas_bs: number;
-    };
+    modo_cobro: "prepago" | "comision";
+    supuestos: Record<string, number | string>;
+    por_pedido: UnitEconomics;
     mensual: {
       entregas_domicilio: number;
+      ingreso_servicio_bs: number;
       ingreso_comisiones_bs: number;
       ingreso_suscripciones_bs: number;
+      impuestos_bs: number;
       costo_variable_bs: number;
       costo_fijo_bs: number;
       utilidad_bs: number;
     };
     punto_equilibrio_recojos_mes: number | null;
     punto_equilibrio_sin_suscripciones: number | null;
+    comparacion_modelos: Array<{
+      modo: "prepago" | "comision";
+      ingreso_bruto_por_recojo_bs: number;
+      contribucion_por_recojo_bs: number;
+      punto_equilibrio_recojos_mes: number | null;
+      riesgo_cobranza: boolean;
+    }>;
     viable: boolean;
   };
   mes_actual: {
@@ -210,11 +227,20 @@ export interface EconomicsResult {
     recojos: number;
     entregas: number;
     ingreso_comisiones_bs: number;
+    ingreso_creditos_consumidos_bs: number;
+    creditos_vendidos_bs: number;
     ingreso_suscripciones_bs: number;
+    impuestos_bs: number;
     costo_variable_estimado_bs: number;
     costo_fijo_bs: number;
     utilidad_estimada_bs: number;
   };
+}
+
+export interface SellerCredits {
+  modo_cobro: "prepago" | "comision";
+  paquetes: Array<{ creditos: number; precio_bs: number; por_paquete_bs: number }>;
+  vendedores: Array<{ seller_id: number; nombre: string; telefono: string; creditos: number; comprado_bs: number }>;
 }
 
 export interface CourierBalance {
@@ -236,6 +262,12 @@ export const superAdminApi = {
     superFetch<CourierBalance & { ok: boolean }>(`/superadmin/couriers/${courierId}/settlements`, {
       method: "POST",
       body: JSON.stringify({ amount_bs, method, note }),
+    }),
+  sellerCredits: () => superFetch<SellerCredits>("/superadmin/seller-credits"),
+  addSellerCredits: (sellerId: number, creditos: number, monto_bs: number, nota = "") =>
+    superFetch<{ ok: boolean; creditos: number }>(`/superadmin/sellers/${sellerId}/credits`, {
+      method: "POST",
+      body: JSON.stringify({ creditos, monto_bs, nota }),
     }),
   economics: (p: EconomicsParams) =>
     superFetch<EconomicsResult>(

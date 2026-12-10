@@ -17,6 +17,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
 from app.core.deps import DB
 from app.core.phone import normalize_phone
+from app.core.ratelimit import check_rate
 from app.core.timeutil import utcnow
 from app.modules.logistics import intake_qr, qr_delivery, service
 from app.modules.logistics.models import Courier, Delivery, Pickup
@@ -26,6 +27,7 @@ from app.modules.notifications import whatsapp
 from app.modules.qr import service as qr_service
 
 router = APIRouter(prefix="/courier-portal", tags=["courier-portal"])
+MAX_OTP_ATTEMPTS = 5
 
 
 def _require_courier_portal_flag() -> None:
@@ -67,6 +69,7 @@ def request_courier_code(data: CourierOTPRequestIn, db: DB):
         phone = normalize_phone(data.phone)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    check_rate(f"otp-req:{phone}", 5, 600)  # máx. 5 códigos cada 10 minutos por número
     courier = db.scalar(select(Courier).where(Courier.phone == phone))
     if courier is None:
         raise HTTPException(404, "Número no registrado como repartidor")
@@ -95,7 +98,9 @@ def request_courier_code(data: CourierOTPRequestIn, db: DB):
         f"Tu código de acceso al portal Saturna Repartidor es: {otp} (válido por 10 minutos).",
     )
     out = {"ok": True, "mensaje": "Enviamos tu código de acceso de 6 dígitos por WhatsApp."}
-    if whatsapp.is_mock() or get_settings().environment != "production":
+    # Solo se muestra el código en pantalla si WhatsApp está en modo simulado (sin token real). Antes también
+    # se mostraba si ENVIRONMENT no era "production", lo que permitía entrar como cualquier repartidor.
+    if whatsapp.is_mock():
         out["demo_code"] = otp
     return out
 
@@ -107,6 +112,7 @@ def verify_courier_code(data: CourierOTPVerifyIn, db: DB):
         phone = normalize_phone(data.phone)
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
+    check_rate(f"otp-ver:{phone}", 10, 600)
     courier = db.scalar(select(Courier).where(Courier.phone == phone))
     if courier is None:
         raise HTTPException(401, "Credenciales inválidas")
@@ -122,6 +128,23 @@ def verify_courier_code(data: CourierOTPVerifyIn, db: DB):
         )
     )
     if row is None:
+        # Antifraude: al 5º intento fallido se anula el código vigente y hay que pedir otro
+        active = db.scalars(
+            select(CourierAccessCode).where(
+                CourierAccessCode.courier_id == courier.id,
+                CourierAccessCode.used_at.is_(None),
+                CourierAccessCode.expires_at > now,
+            )
+        ).all()
+        locked = False
+        for code_row in active:
+            code_row.failed_attempts = int(code_row.failed_attempts or 0) + 1
+            if code_row.failed_attempts >= MAX_OTP_ATTEMPTS:
+                code_row.expires_at = now
+                locked = True
+        db.commit()
+        if locked:
+            raise HTTPException(429, "Demasiados intentos. Pide un código nuevo.")
         raise HTTPException(401, "Código inválido o expirado")
     row.used_at = now
     db.commit()
@@ -180,6 +203,7 @@ def courier_dashboard(db: DB, courier: CurrentCourier):
         "cobros": service.payments_summary(db, courier_id=courier.id),
         "saldo": service.courier_balance(db, courier.id),
         "qr_cobro_url": get_settings().payment_qr_url,
+        "modo_cobro": get_settings().billing_mode,
         "recojos": orders["recojos"],
         "entregas": orders["entregas"],
     }
@@ -202,6 +226,9 @@ def courier_submit_evidence(data: CourierEvidenceIn, db: DB, courier: CurrentCou
 class CourierScanIn(BaseModel):
     token: str = Field(min_length=6, max_length=200)
     metodo_pago: str = Field(default="", max_length=16)
+    # GPS del celular del repartidor al escanear (opcional): se compara con el punto esperado (antifraude)
+    lat: float | None = Field(default=None, ge=-90, le=90)
+    lng: float | None = Field(default=None, ge=-180, le=180)
 
 
 @router.get("/payment-qr")
@@ -225,7 +252,28 @@ def courier_payment_qr(courier: CurrentCourier, monto: float = 0.0, concepto: st
 def courier_scan_qr(data: CourierScanIn, db: DB, courier: CurrentCourier):
     """Escanea el QR del vendedor (recojo), el que genera la paquetería (ingreso) o el del cliente (entrega)."""
     _require_courier_portal_flag()
-    return intake_qr.courier_scan(db, courier, data.token, data.metodo_pago)
+    return intake_qr.courier_scan(db, courier, data.token, data.metodo_pago, lat=data.lat, lng=data.lng)
+
+
+@router.get("/offers")
+def courier_offers(db: DB, courier: CurrentCourier):
+    """Pedidos disponibles para tomar (el primero que acepta se lo lleva)."""
+    _require_courier_portal_flag()
+    return service.list_offers(db, courier)
+
+
+@router.post("/offers/{kind}/{order_id}/take")
+def courier_take_offer(kind: str, order_id: int, db: DB, courier: CurrentCourier):
+    _require_courier_portal_flag()
+    if kind == "recojo":
+        pk = service.claim_pickup(db, order_id, courier)
+        return {"ok": True, "tipo": "recojo", "id": pk.id, "codigo": pk.request.code,
+                "mensaje": f"¡Es tuyo! Recojo {pk.request.code}. Te mandamos los datos por WhatsApp."}
+    if kind == "entrega":
+        dl = service.claim_delivery(db, order_id, courier)
+        return {"ok": True, "tipo": "entrega", "id": dl.id, "codigo": dl.request.code,
+                "mensaje": f"¡Es tuya! Entrega {dl.request.code}. Te mandamos los datos por WhatsApp."}
+    raise HTTPException(404, "Tipo de pedido inválido")
 
 
 @router.post("/deliveries/validate-qr")

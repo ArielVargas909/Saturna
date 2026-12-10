@@ -31,6 +31,9 @@ from app.modules.qr import service as qr_service
 PIN_TTL_MINUTES = 30
 
 
+MAX_PIN_ATTEMPTS = 5
+
+
 def _pin_hash(delivery_id: int, pin: str) -> str:
     return qr_service.hash_token(f"pin:{delivery_id}:{pin.strip()}")
 
@@ -252,6 +255,7 @@ def generate_backup_pin(
     *,
     delivery_id: int,
     buyer_phone: str | None = None,
+    send_to_buyer: bool = False,
 ) -> dict:
     """Genera un PIN de respaldo de 6 dígitos de un solo uso cuando el cliente no tiene el QR."""
     delivery = db.get(Delivery, delivery_id)
@@ -288,6 +292,12 @@ def generate_backup_pin(
         )
     )
     db.commit()
+    if send_to_buyer:
+        whatsapp.send_text(
+            req.buyer_phone,
+            f"Tu PIN de respaldo para la entrega {req.code} es {pin}. Díctaselo al repartidor SOLO cuando tengas "
+            "el paquete en tus manos. Sirve una sola vez.",
+        )
     return {
         "ok": True,
         "delivery_id": delivery.id,
@@ -337,6 +347,22 @@ def validate_pin_for_delivery(
         reason = "Este PIN ya fue utilizado."
     elif pin_row.expires_at <= now:
         reason = "Este PIN de respaldo expiró."
+
+    locked = False
+    if pin_row is None:
+        # Antifraude: cuenta los intentos fallidos sobre el PIN vigente; al 5º se anula y hay que pedir otro
+        active = db.scalars(
+            select(PinToken).where(
+                PinToken.delivery_id == delivery.id, PinToken.used_at.is_(None), PinToken.expires_at > now
+            )
+        ).all()
+        for row in active:
+            row.failed_attempts = int(row.failed_attempts or 0) + 1
+            if row.failed_attempts >= MAX_PIN_ATTEMPTS:
+                row.expires_at = now
+                locked = True
+        if locked:
+            reason = "Demasiados intentos con PIN incorrecto: el PIN se anuló. El cliente debe pedir uno nuevo."
 
     if reason is not None:
         intake_qr.log_qr_event(

@@ -43,6 +43,8 @@ class PickupCreateIn(PickupQuoteIn):
     seller_name: str = Field(default="", max_length=120)
     pickup_address: str = Field(min_length=3, max_length=240)
     time_window: str = Field(default="", max_length=120)
+    # Fecha y hora exacta del recojo en hora de Bolivia, "AAAA-MM-DD HH:MM" (vacío = lo antes posible)
+    scheduled_at_local: str = Field(default="", max_length=20)
     partner_center_id: int | None = None
     destination_center_name: str = Field(default="", max_length=140)
     package_description: str = Field(default="", max_length=240)
@@ -65,6 +67,8 @@ class DeliveryQuoteIn(BaseModel):
 
 
 class DeliveryCreateIn(DeliveryQuoteIn):
+    # Fecha y hora exacta de la entrega en hora de Bolivia, "AAAA-MM-DD HH:MM" (vacío = lo antes posible)
+    scheduled_at_local: str = Field(default="", max_length=20)
     package_id: int | None = None
     package_code: str = Field(default="", max_length=20)
     buyer_phone: str = Field(min_length=7, max_length=25)
@@ -99,7 +103,8 @@ class AssignCourierIn(BaseModel):
 class EvidenceIn(BaseModel):
     order_kind: Literal["pickup", "delivery"]
     order_id: int
-    courier_phone: str = Field(min_length=7, max_length=25)
+    # Ignorado en la API: se usa el repartidor de la sesión
+    courier_phone: str = Field(default="", max_length=25)
     stage: Literal[
         "vendedor_repartidor",
         "repartidor_paqueteria",
@@ -112,13 +117,14 @@ class EvidenceIn(BaseModel):
 
 class ValidateDeliveryQRIn(BaseModel):
     delivery_id: int
-    courier_phone: str = Field(min_length=7, max_length=25)
+    # Ignorado: el repartidor se toma de su sesión (token). Se mantiene por compatibilidad.
+    courier_phone: str = Field(default="", max_length=25)
     token: str = Field(min_length=4, max_length=200)
 
 
 class ValidateDeliveryPINIn(BaseModel):
     delivery_id: int
-    courier_phone: str = Field(min_length=7, max_length=25)
+    courier_phone: str = Field(default="", max_length=25)
     pin: str = Field(min_length=6, max_length=6)
 
 

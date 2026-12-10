@@ -164,6 +164,10 @@ class PickupRequest(Base):
     dest_lat: Mapped[float | None] = mapped_column(Float, nullable=True)
     dest_lng: Mapped[float | None] = mapped_column(Float, nullable=True)
     delivery_fee_bs: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0.00"), server_default="0")
+    # Fecha y hora exacta pedida para el recojo (UTC). Vacío = lo antes posible
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
+    # Créditos prepagados que consumió este pedido (modo prepago); se devuelven si se cancela
+    service_credits: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     buyer_confirmed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     items: Mapped[list["PickupItem"]] = relationship(
@@ -203,6 +207,8 @@ class Pickup(Base):
     )  # pendiente_asignacion | repartidor_asignado | recogido | entregado_en_paqueteria | cancelado
     assigned_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # admin = lo asignó la central | repartidor = el repartidor lo tomó desde su portal
+    claimed_via: Mapped[str] = mapped_column(String(16), default="", server_default="")
     picked_up_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     delivered_to_center_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     package_id: Mapped[int | None] = mapped_column(ForeignKey("packages.id"), nullable=True, index=True)
@@ -229,6 +235,8 @@ class DeliveryRequest(Base):
     vehicle_type: Mapped[str] = mapped_column(String(16), default="moto")  # moto | bici
     extra_km: Mapped[float] = mapped_column(Float, default=0.0)
     is_night: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Fecha y hora exacta pedida para la entrega (UTC). Vacío = lo antes posible
+    scheduled_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True, index=True)
     # Desglose de costos en Bs
     base_fee_bs: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0.00"))
     distance_fee_bs: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0.00"))
@@ -254,6 +262,7 @@ class Delivery(Base):
     )  # pendiente_asignacion | asignado | en_camino | entregado | rechazado | cancelado
     assigned_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     assigned_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    claimed_via: Mapped[str] = mapped_column(String(16), default="", server_default="")
     picked_from_center_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Validación QR / PIN sin alterar la tabla qr_tokens existente
@@ -324,6 +333,7 @@ class PinToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime)
     used_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     used_by_phone: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    failed_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
@@ -374,3 +384,21 @@ class CourierSettlement(Base):
     method: Mapped[str] = mapped_column(String(16), default="qr")
     note: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class SellerCreditEntry(Base):
+    """Movimiento de créditos prepagados del vendedor (modo prepago). 1 crédito = 1 paquete.
+
+    delta > 0: compra (pagada por QR a Saturna) o regalo de bienvenida; delta < 0: consumo de un pedido;
+    devolución de un pedido cancelado = delta > 0 con motivo "devolucion".
+    """
+
+    __tablename__ = "seller_credit_entries"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    seller_id: Mapped[int] = mapped_column(ForeignKey("sellers.id"), index=True)
+    delta: Mapped[int] = mapped_column(Integer)
+    amount_bs: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0.00"))
+    reason: Mapped[str] = mapped_column(String(20))  # bienvenida | compra | consumo | devolucion | ajuste
+    order_code: Mapped[str] = mapped_column(String(24), default="")
+    note: Mapped[str] = mapped_column(String(200), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)

@@ -4,6 +4,7 @@ import { ErrorNote, Field, Loading } from "../../components/ui";
 import { superAdminApi, superToken, type ReportPeriod } from "./api";
 import SettlementsPanel from "./SettlementsPanel";
 import EconomicsPanel from "./EconomicsPanel";
+import SellerCreditsPanel from "./SellerCreditsPanel";
 
 type TabKey = "reports" | "viability" | "orders" | "couriers" | "partners" | "qrevents" | "incidents";
 
@@ -284,6 +285,8 @@ export default function SuperAdminPage() {
             )}
           </div>
         )}
+
+        <SellerCreditsPanel />
 
         <SettlementsPanel />
 

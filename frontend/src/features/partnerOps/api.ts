@@ -1,5 +1,25 @@
 import { api } from "../../lib/api";
 
+export interface CourierCheck {
+  nombre: string;
+  telefono: string;
+  vehiculo: string;
+  estado: string;
+  aprobado: boolean;
+  documentos: string[];
+  documentos_completos: boolean;
+  calificacion: number;
+  calificaciones: number;
+}
+
+export interface SellerTrust {
+  nivel: "nuevo" | "con_historial" | "confiable" | "revisar";
+  recojos_completados: number;
+  cancelados: number;
+  incidentes: number;
+  desde: string | null;
+}
+
 export interface PartnerOpsOverview {
   paqueteria: { id: number; name: string; zone: string };
   paquetes_propios: Array<{
@@ -26,6 +46,13 @@ export interface PartnerOpsOverview {
     seller_name: string;
     intake_qr_validated: boolean;
     courier_name: string | null;
+    programado_para?: string | null;
+    verificacion?: {
+      vendedor: SellerTrust;
+      repartidor: CourierCheck | null;
+      tomado_por: string | null;
+      como_se_confirma: string;
+    };
   }>;
   entregas_salientes: Array<{
     id: number;
@@ -35,6 +62,8 @@ export interface PartnerOpsOverview {
     delivery_zone: string;
     courier_name: string | null;
     validation_method: string;
+    programado_para?: string | null;
+    verificacion?: { repartidor: CourierCheck | null; tomado_por: string | null };
   }>;
   repartidores_asignados: Array<{
     id: number;

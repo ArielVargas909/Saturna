@@ -33,11 +33,8 @@ DELIVERY_BASE_BIKE_BS = Decimal("10.00")
 DELIVERY_DISTANCE_PER_KM_BS = Decimal("2.00")
 DELIVERY_NIGHT_SURCHARGE_BS = Decimal("4.00")
 
-# Comisiones de plataforma (separadas de paquetería y repartidor).
-# Valores por defecto; se ajustan sin tocar código con COMMISSION_PICKUP_BS / COMMISSION_DELIVERY_BS en .env
-COMMISSION_PICKUP_BS = Decimal("3.00")
-COMMISSION_DELIVERY_BS = Decimal("3.00")
-COMMISSION_RECEPTION_BS = Decimal("0.00")
+# Comisiones de plataforma: se configuran SOLO en .env (COMMISSION_PICKUP_BS / COMMISSION_DELIVERY_BS) y dependen
+# del modo de cobro (BILLING_MODE). Antes había constantes duplicadas aquí que podían desincronizarse.
 
 # Topes de cordura: evitan cotizaciones absurdas si un dato se interpreta mal (p. ej. un teléfono como cantidad)
 MAX_ITEMS_PER_PICKUP = 50
@@ -45,16 +42,42 @@ MAX_EXTRA_KM = 40.0
 MAX_WEIGHT_KG = 150.0
 
 
-def commission_pickup_bs() -> Decimal:
+def prepaid_mode() -> bool:
     from app.core.config import get_settings
 
+    return get_settings().billing_mode == "prepago"
+
+
+def commission_pickup_bs() -> Decimal:
+    """Comisión de Saturna que va DENTRO del total que el repartidor cobra al vendedor.
+
+    En modo prepago es 0: el vendedor ya pagó a Saturna con créditos y el repartidor cobra solo su tarifa.
+    """
+    from app.core.config import get_settings
+
+    if prepaid_mode():
+        return Decimal("0.00")
     return _q(Decimal(str(get_settings().commission_pickup_bs)))
 
 
 def commission_delivery_bs() -> Decimal:
+    """Comisión de Saturna por entrega a domicilio desde la paquetería (se registra siempre).
+
+    En modo comisión va dentro del total que paga el cliente; en prepago se factura a la paquetería
+    (ver `delivery_commission_in_total`), así el repartidor no maneja dinero de Saturna.
+    """
     from app.core.config import get_settings
 
     return _q(Decimal(str(get_settings().commission_delivery_bs)))
+
+
+def delivery_commission_in_total() -> bool:
+    return not prepaid_mode()
+
+
+def immediate_delivery_commission_bs() -> Decimal:
+    """Comisión que el repartidor cobra al cliente en un envío inmediato (0 en prepago: ya se pagó con créditos)."""
+    return Decimal("0.00") if prepaid_mode() else commission_delivery_bs()
 
 
 def check_pickup_limits(*, num_items: int = 1, extra_km: float = 0.0, weight_kg: float = 1.0) -> str | None:
@@ -187,7 +210,8 @@ def quote_delivery(
     courier_fee_bs = _q(base_bs + distance_bs + night_bs)
     center_bs = _q(Decimal(str(center_fee_bs or 0)))
     commission_bs = commission_delivery_bs()
-    total_bs = _q(courier_fee_bs + center_bs + commission_bs)
+    in_total = delivery_commission_in_total()
+    total_bs = _q(courier_fee_bs + center_bs + (commission_bs if in_total else Decimal("0.00")))
 
     return {
         "vehiculo": vtype,
@@ -201,7 +225,7 @@ def quote_delivery(
             "recargo_nocturno": float(night_bs),
             "subtotal_entrega_repartidor": float(courier_fee_bs),
             "tarifa_paqueteria": float(center_bs),
-            "comision_plataforma": float(commission_bs),
+            "comision_plataforma": float(commission_bs) if in_total else 0.0,
             "total": float(total_bs),
         },
         "_decimals": {

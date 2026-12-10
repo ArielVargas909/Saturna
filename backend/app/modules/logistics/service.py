@@ -1,18 +1,18 @@
 """Lógica de negocio de primera milla (recojo), última milla (entrega), repartidores, evidencia y comisiones."""
 import secrets
 import string
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session, object_session, selectinload
 
 from app.core.config import get_settings
 from app.core.phone import normalize_phone
 from app.core.timeutil import to_local, utcnow
 from app.models import Package, Tenant
-from app.modules.logistics import intake_qr, pricing, qr_delivery
+from app.modules.logistics import credits, intake_qr, pricing, qr_delivery
 from app.modules.logistics import partners as partners_svc
 from app.modules.logistics.models import (
     Courier,
@@ -38,6 +38,9 @@ from app.modules.qr import service as qr_service
 ALPHABET = string.ascii_uppercase + string.digits
 ACTIVE_PICKUP_STATES = ("repartidor_asignado", "recogido", "en_transito_a_paqueteria")
 ACTIVE_DELIVERY_STATES = ("asignado", "en_camino")
+CLOSED_PICKUP_STATES = ("entregado_en_paqueteria", "notificado_al_comprador", "entregado_al_comprador", "cancelado")
+SCHEDULE_MIN_LEAD = timedelta(minutes=15)
+SCHEDULE_MAX_AHEAD = timedelta(days=14)
 RATING_MIN_AVG = 4.0
 RATING_BLOCK_DAYS = 7
 
@@ -372,8 +375,10 @@ def create_pickup_order(
     pickup_lng: float | None = None,
     dest_lat: float | None = None,
     dest_lng: float | None = None,
+    scheduled_at: datetime | None = None,
 ) -> tuple[PickupRequest, Pickup, dict]:
     immediate = service_mode == "inmediato"
+    validate_schedule(scheduled_at)
     norm = _clean_phone(seller_phone)
     seller = db.scalar(select(Seller).where(Seller.phone == norm))
     if seller is None:
@@ -489,6 +494,20 @@ def create_pickup_order(
         delivery_fee = Decimal(str(dq["total_bs"]))
         quote["entrega_inmediata"] = dq
 
+    check_new_seller_limit(db, seller)
+    credits_need = credits.credits_needed(len(normalized_items) or effective_num_items, immediate)
+    if credits.prepaid_mode():
+        credits.ensure_welcome(db, seller)
+        have = credits.balance(db, seller.id)
+        if have < credits_need:
+            db.commit()  # guarda el regalo de bienvenida aunque el pedido no alcance
+            raise HTTPException(402, credits.insufficient_message(have, credits_need))
+        quote["creditos_saturna"] = credits_need
+        quote["tarifa_servicio_saturna_bs"] = round(credits_need * get_settings().credit_price_bs, 2)
+        quote["nota_cobro"] = (
+            "La tarifa de servicio de Saturna ya está pagada con tus créditos; al repartidor le pagas solo el total."
+        )
+
     def _upsert_buyer(phone_val: str, name_val: str, zone_val: str, addr_val: str) -> int | None:
         if not phone_val:
             return None
@@ -572,9 +591,13 @@ def create_pickup_order(
         dest_lat=dest_lat,
         dest_lng=dest_lng,
         delivery_fee_bs=delivery_fee,
+        scheduled_at=scheduled_at,
     )
     db.add(req)
     db.flush()
+    if credits.prepaid_mode():
+        credits.consume(db, seller, credits_need, req.code)
+        req.service_credits = credits_need
     for it in normalized_items:
         it_buyer_id = _upsert_buyer(it["buyer_phone"], it["buyer_name"], it["buyer_zone"], it["buyer_address"])
         db.add(
@@ -604,8 +627,86 @@ def create_pickup_order(
             f"\"{it['declared_content']}\" directo a tu ubicación. La entrega te cuesta Bs {delivery_fee:.2f} "
             f"(pago al recibir). ¿Confirmas el envío? Responde SÍ o NO. (Pedido {req.code})",
         )
+    else:
+        notify_pickup_offer(db, pickup)
     quote["paquetes_registrados"] = len(normalized_items)
+    if credits.prepaid_mode():
+        quote["creditos_restantes"] = credits.balance(db, seller.id)
     return req, pickup, quote
+
+
+def validate_schedule(scheduled_at: datetime | None) -> None:
+    """Un pedido programado debe ser para dentro de 15 minutos a 14 días (hora exacta en UTC)."""
+    if scheduled_at is None:
+        return
+    now = utcnow()
+    if scheduled_at < now + SCHEDULE_MIN_LEAD:
+        raise HTTPException(422, "La fecha y hora programada debe ser al menos 15 minutos en el futuro.")
+    if scheduled_at > now + SCHEDULE_MAX_AHEAD:
+        raise HTTPException(422, "Solo se puede programar hasta 14 días adelante.")
+
+
+def check_new_seller_limit(db: Session, seller: Seller) -> None:
+    """Antifraude: un vendedor sin ningún recojo completado no puede abrir muchos pedidos a la vez."""
+    limit = int(get_settings().new_seller_max_open_orders or 0)
+    if limit <= 0:
+        return
+    rows = db.execute(
+        select(Pickup.status)
+        .join(PickupRequest, PickupRequest.id == Pickup.request_id)
+        .where(PickupRequest.seller_id == seller.id)
+    ).all()
+    completed = sum(1 for (st,) in rows if st in CLOSED_PICKUP_STATES and st != "cancelado")
+    open_now = sum(1 for (st,) in rows if st not in CLOSED_PICKUP_STATES)
+    if completed == 0 and open_now >= limit:
+        raise HTTPException(
+            429,
+            f"Como eres nuevo en Saturna puedes tener hasta {limit} pedidos abiertos a la vez. "
+            "Cuando se complete el primero se libera el límite.",
+        )
+
+
+def seller_trust(db: Session, seller_id: int | None, seller_phone: str = "") -> dict:
+    """Señales de confianza del vendedor para la paquetería y el repartidor (antifraude)."""
+    if seller_id is None and seller_phone:
+        seller_id = db.scalar(select(Seller.id).where(Seller.phone == _clean_phone(seller_phone)))
+    if seller_id is None:
+        return {"nivel": "nuevo", "recojos_completados": 0, "cancelados": 0, "incidentes": 0, "desde": None}
+    seller = db.get(Seller, seller_id)
+    rows = db.execute(
+        select(Pickup.id, Pickup.status)
+        .join(PickupRequest, PickupRequest.id == Pickup.request_id)
+        .where(PickupRequest.seller_id == seller_id)
+    ).all()
+    ids = [pid for pid, _ in rows]
+    completed = sum(1 for _, st in rows if st in CLOSED_PICKUP_STATES and st != "cancelado")
+    cancelled = sum(1 for _, st in rows if st == "cancelado")
+    from app.modules.logistics.models import LogisticsIncident
+
+    incidents = (
+        db.scalar(
+            select(func.count(LogisticsIncident.id)).where(
+                LogisticsIncident.order_kind == "pickup", LogisticsIncident.order_id.in_(ids or [-1])
+            )
+        )
+        or 0
+    )
+    if incidents >= 2:
+        level = "revisar"
+    elif completed >= 5:
+        level = "confiable"
+    elif completed >= 1:
+        level = "con_historial"
+    else:
+        level = "nuevo"
+    return {
+        "nivel": level,
+        "recojos_completados": completed,
+        "cancelados": cancelled,
+        "incidentes": int(incidents),
+        "desde": to_local(seller.created_at).strftime("%d/%m/%Y") if seller and seller.created_at else None,
+        "whatsapp_verificado": True,  # solo se crea un vendedor escribiendo desde su propio WhatsApp
+    }
 
 
 def find_pending_immediate_for_buyer(db: Session, buyer_phone: str) -> Pickup | None:
@@ -629,6 +730,7 @@ def buyer_answer_immediate(db: Session, pickup: Pickup, accepted: bool) -> str:
     if not accepted:
         pickup.status = "cancelado"
         req.status = "cancelado"
+        credits.refund(db, req.seller_id, int(req.service_credits or 0), req.code)
         db.commit()
         whatsapp.send_text(
             req.seller_phone,
@@ -645,6 +747,7 @@ def buyer_answer_immediate(db: Session, pickup: Pickup, accepted: bool) -> str:
         f"¡Tu cliente {req.buyer_name} confirmó la entrega inmediata {req.code}! "
         "Enseguida asignamos un repartidor para recoger el paquete.",
     )
+    notify_pickup_offer(db, pickup)
     return (
         f"¡Listo! Confirmaste tu entrega {req.code} por Bs {req.delivery_fee_bs:.2f}. Cuando el repartidor "
         "recoja el paquete te enviaremos un QR: muéstraselo al recibir."
@@ -702,13 +805,10 @@ def mark_picked_up(db: Session, pickup: Pickup, courier: Courier, method: str = 
         commission=Decimal(str(req.platform_commission_bs or pricing.commission_pickup_bs())),
     )
     db.commit()
+    # Ahorro de WhatsApp (cada mensaje cuesta desde oct-2026): ya no se manda "el repartidor recibió tu paquete"
+    # al vendedor, que está presente cuando se escanea su QR. Se le avisa solo al ingresar a la paquetería.
     if req.service_mode == "inmediato":
         dest_txt = f"{req.buyer_name}"
-        whatsapp.send_text(
-            req.seller_phone,
-            f"Confirmado: {courier.name} recibió tu paquete ({req.code}) y tu pago de Bs {req.total_bs:.2f} "
-            f"{_method_label(method)}. Va directo a tu cliente {req.buyer_name}.",
-        )
         if req.buyer_phone:
             intake_qr.send_handover_qr(
                 db,
@@ -722,11 +822,6 @@ def mark_picked_up(db: Session, pickup: Pickup, courier: Courier, method: str = 
             )
     else:
         dest_txt = req.destination_center_name
-        whatsapp.send_text(
-            req.seller_phone,
-            f"Confirmado: {courier.name} recibió tu paquete ({req.code}) y tu pago de Bs {req.total_bs:.2f} "
-            f"{_method_label(method)}. Va rumbo a {req.destination_center_name}.",
-        )
     nxt = (
         "Ve donde el cliente y escanea el QR que te mostrará."
         if req.service_mode == "inmediato"
@@ -757,7 +852,7 @@ def mark_delivered_to_buyer(db: Session, pickup: Pickup, courier: Courier, metho
         payer="cliente",
         method=method,
         amount=Decimal(str(req.delivery_fee_bs or 0)),
-        commission=pricing.commission_delivery_bs(),
+        commission=pricing.immediate_delivery_commission_bs(),
     )
     pickup.status = "entregado_al_comprador"
     pickup.delivered_to_center_at = now
@@ -772,7 +867,7 @@ def mark_delivered_to_buyer(db: Session, pickup: Pickup, courier: Courier, metho
                 order_id=pickup.id,
                 order_code=req.code,
                 commission_bs=(req.platform_commission_bs or pricing.commission_pickup_bs())
-                + pricing.commission_delivery_bs(),
+                + pricing.immediate_delivery_commission_bs(),
                 courier_fee_bs=req.courier_fee_bs,
                 center_fee_bs=Decimal("0.00"),
             )
@@ -822,9 +917,15 @@ def assign_pickup_courier(
     pickup.status = "repartidor_asignado"
     pickup.assigned_by = admin_user_id
     pickup.assigned_at = utcnow()
+    pickup.claimed_via = "admin"
     db.commit()
     db.refresh(pickup)
+    _announce_pickup_assignment(db, pickup, courier)
+    return pickup
 
+
+def _announce_pickup_assignment(db: Session, pickup: Pickup, courier: Courier) -> None:
+    """Avisa al vendedor (con su QR de entrega) y al repartidor con todos los datos del recojo."""
     req = pickup.request
     immediate = req.service_mode == "inmediato"
     destino = f"tu cliente {req.buyer_name}" if immediate else req.destination_center_name
@@ -836,7 +937,8 @@ def assign_pickup_courier(
             phone=req.seller_phone,
             caption=(
                 f"¡Listo! Asignamos a {courier.name} ({courier.vehicle_type}) para tu recojo {req.code} "
-                f"(destino: {destino}). Cuando llegue, muéstrale este QR al entregarle el paquete (uso único) y "
+                f"(destino: {destino}){_when_txt(req.scheduled_at)}. "
+                "Cuando llegue, muéstrale este QR al entregarle el paquete (uso único) y "
                 f"págale Bs {req.total_bs:.2f} en efectivo o con QR."
             ),
         )
@@ -868,9 +970,10 @@ def assign_pickup_courier(
             "Pasos: 1) escanea el QR del vendedor al recoger, 2) en la paquetería pide al encargado que genere "
             "el QR de ingreso y escanéalo."
         )
+    if req.scheduled_at is not None:
+        lines.insert(1, f"🗓️ PROGRAMADO para {to_local(req.scheduled_at).strftime('%d/%m/%Y %H:%M')}: llega a esa hora.")
     lines.append(f"Escanea los QR y mira tu pedido aquí: {courier_portal_link(courier.phone)}")
     whatsapp.send_text(courier.phone, "\n".join(lines))
-    return pickup
 
 
 def create_delivery_order(
@@ -887,7 +990,9 @@ def create_delivery_order(
     package_code: str = "",
     center_fee_bs: Decimal = Decimal("0.00"),
     tenant_id: int | None = None,
+    scheduled_at: datetime | None = None,
 ) -> tuple[DeliveryRequest, Delivery, dict]:
+    validate_schedule(scheduled_at)
     norm = _clean_phone(buyer_phone)
     pkg: Package | None = None
     if package_id is not None:
@@ -935,6 +1040,7 @@ def create_delivery_order(
         platform_commission_bs=dec["platform_commission_bs"],
         total_bs=dec["total_bs"],
         status="confirmado",
+        scheduled_at=scheduled_at,
     )
     db.add(req)
     db.flush()
@@ -955,6 +1061,7 @@ def create_delivery_order(
     db.commit()
     db.refresh(req)
     db.refresh(delivery)
+    notify_delivery_offer(db, delivery)
     return req, delivery, quote
 
 
@@ -980,9 +1087,14 @@ def assign_delivery_courier(
     delivery.status = "asignado"
     delivery.assigned_by = admin_user_id
     delivery.assigned_at = utcnow()
+    delivery.claimed_via = "admin"
     db.commit()
     db.refresh(delivery)
+    _announce_delivery_assignment(db, delivery, courier)
+    return delivery
 
+
+def _announce_delivery_assignment(db: Session, delivery: Delivery, courier: Courier) -> None:
     req = delivery.request
     whatsapp.send_text(
         req.buyer_phone,
@@ -994,9 +1106,216 @@ def assign_delivery_courier(
         f"Nuevo pedido de ENTREGA #{delivery.id} ({req.code}): entrega en {req.delivery_address} "
         f"({req.delivery_zone}), cliente {req.buyer_name or 'Cliente'} ({req.buyer_phone}). "
         "Recuerda enviar foto al retirar y escanear el QR del cliente al entregar.\n"
-        f"Mira el estado de tu pedido y escanea el QR del cliente aquí: {courier_portal_link(courier.phone)}",
+        f"Mira el estado de tu pedido y escanea el QR del cliente aquí: {courier_portal_link(courier.phone)}"
+        + (f"\n🗓️ PROGRAMADA para {to_local(req.scheduled_at).strftime('%d/%m/%Y %H:%M')}." if req.scheduled_at else ""),
     )
-    return delivery
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Toma de pedidos por el repartidor: el pedido queda "disponible" y el PRIMER repartidor que lo acepta se lo lleva.
+# La central (admin) puede seguir asignando a mano como respaldo (p. ej. en la demo o si nadie lo toma).
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _when_txt(dt: datetime | None) -> str:
+    return f", programado para el {to_local(dt).strftime('%d/%m/%Y a las %H:%M')}" if dt else ""
+
+
+def _offer_visible_from(scheduled_at: datetime | None) -> datetime | None:
+    if scheduled_at is None:
+        return None
+    return scheduled_at - timedelta(minutes=int(get_settings().scheduled_offer_lead_minutes or 0))
+
+
+def _active_orders(db: Session, courier_id: int) -> int:
+    p = db.scalar(
+        select(func.count(Pickup.id)).where(Pickup.courier_id == courier_id, Pickup.status.in_(ACTIVE_PICKUP_STATES))
+    )
+    d = db.scalar(
+        select(func.count(Delivery.id)).where(
+            Delivery.courier_id == courier_id, Delivery.status.in_(ACTIVE_DELIVERY_STATES)
+        )
+    )
+    return int(p or 0) + int(d or 0)
+
+
+def _pickup_offer(db: Session, pk: Pickup) -> dict:
+    req = pk.request
+    return {
+        "tipo": "recojo",
+        "id": pk.id,
+        "codigo": req.code,
+        "modo_servicio": req.service_mode,
+        "zona_recojo": req.pickup_zone,
+        "destino": req.destination_center_name if req.service_mode != "inmediato" else "Cliente (entrega directa)",
+        "paquetes": req.num_items,
+        "peso_kg": req.weight_kg,
+        "ganancia_bs": float((req.courier_fee_bs or 0) + (req.delivery_fee_bs or 0)),
+        "programado_para": to_local(req.scheduled_at).strftime("%d/%m/%Y %H:%M") if req.scheduled_at else None,
+        "confianza_vendedor": seller_trust(db, req.seller_id)["nivel"],
+        "publicado": to_local(req.buyer_confirmed_at or req.created_at).strftime("%H:%M"),
+    }
+
+
+def _delivery_offer(dl: Delivery) -> dict:
+    req = dl.request
+    return {
+        "tipo": "entrega",
+        "id": dl.id,
+        "codigo": req.code,
+        "modo_servicio": "domicilio",
+        "zona_recojo": "Paquetería",
+        "destino": f"Cliente en {req.delivery_zone}",
+        "paquetes": 1,
+        "peso_kg": None,
+        "ganancia_bs": float(req.courier_fee_bs or 0),
+        "programado_para": to_local(req.scheduled_at).strftime("%d/%m/%Y %H:%M") if req.scheduled_at else None,
+        "confianza_vendedor": None,
+        "publicado": to_local(req.created_at).strftime("%H:%M"),
+    }
+
+
+def list_offers(db: Session, courier: Courier) -> dict:
+    """Pedidos sin repartidor que este repartidor puede tomar. Sin teléfonos ni direcciones hasta tomarlo."""
+    now = utcnow()
+    pickups = db.scalars(
+        select(Pickup)
+        .join(PickupRequest, PickupRequest.id == Pickup.request_id)
+        .options(selectinload(Pickup.request))
+        .where(Pickup.status == "pendiente_asignacion", Pickup.courier_id.is_(None), PickupRequest.status == "confirmado")
+        .order_by(func.coalesce(PickupRequest.scheduled_at, PickupRequest.created_at))
+        .limit(50)
+    ).all()
+    deliveries = db.scalars(
+        select(Delivery)
+        .options(selectinload(Delivery.request))
+        .where(Delivery.status == "pendiente_asignacion", Delivery.courier_id.is_(None))
+        .order_by(Delivery.id)
+        .limit(50)
+    ).all()
+    offers, upcoming = [], []
+    for pk in pickups:
+        vf = _offer_visible_from(pk.request.scheduled_at)
+        (offers if vf is None or vf <= now else upcoming).append(_pickup_offer(db, pk))
+    for dl in deliveries:
+        vf = _offer_visible_from(dl.request.scheduled_at)
+        (offers if vf is None or vf <= now else upcoming).append(_delivery_offer(dl))
+    eligible, reason = is_courier_eligible(courier)
+    max_active = int(get_settings().courier_max_active_orders)
+    active = _active_orders(db, courier.id)
+    return {
+        "disponibles": offers,
+        "programados_proximos": upcoming,
+        "puedo_tomar": eligible and active < max_active,
+        "motivo": reason if not eligible else (
+            f"Ya tienes {active} pedidos activos (máximo {max_active}). Termina uno para tomar otro."
+            if active >= max_active
+            else ""
+        ),
+    }
+
+
+def _check_can_claim(db: Session, courier: Courier) -> None:
+    eligible, reason = is_courier_eligible(courier)
+    if not eligible:
+        raise HTTPException(409, reason)
+    max_active = int(get_settings().courier_max_active_orders)
+    if _active_orders(db, courier.id) >= max_active:
+        raise HTTPException(409, f"Ya tienes {max_active} pedidos activos. Termina uno para tomar otro.")
+
+
+def claim_pickup(db: Session, pickup_id: int, courier: Courier) -> Pickup:
+    """El repartidor toma un recojo disponible. Si dos lo intentan a la vez, solo el primero lo consigue."""
+    _check_can_claim(db, courier)
+    pk = db.scalar(select(Pickup).options(selectinload(Pickup.request)).where(Pickup.id == pickup_id))
+    if pk is None:
+        raise HTTPException(404, "Recojo no encontrado")
+    vf = _offer_visible_from(pk.request.scheduled_at)
+    if vf is not None and vf > utcnow():
+        desde = to_local(vf).strftime("%d/%m a las %H:%M")
+        raise HTTPException(409, f"Este recojo programado se puede tomar desde el {desde}.")
+    now = utcnow()
+    res = db.execute(
+        update(Pickup)
+        .where(Pickup.id == pickup_id, Pickup.status == "pendiente_asignacion", Pickup.courier_id.is_(None))
+        .values(courier_id=courier.id, status="repartidor_asignado", assigned_at=now, claimed_via="repartidor")
+    )
+    if res.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Otro repartidor ya tomó este pedido.")
+    db.commit()
+    pk = db.scalar(select(Pickup).options(selectinload(Pickup.request)).where(Pickup.id == pickup_id))
+    _announce_pickup_assignment(db, pk, courier)
+    return pk
+
+
+def claim_delivery(db: Session, delivery_id: int, courier: Courier) -> Delivery:
+    _check_can_claim(db, courier)
+    dl = db.scalar(select(Delivery).options(selectinload(Delivery.request)).where(Delivery.id == delivery_id))
+    if dl is None:
+        raise HTTPException(404, "Entrega no encontrada")
+    vf = _offer_visible_from(dl.request.scheduled_at)
+    if vf is not None and vf > utcnow():
+        raise HTTPException(409, "Esta entrega programada todavía no se puede tomar.")
+    res = db.execute(
+        update(Delivery)
+        .where(Delivery.id == delivery_id, Delivery.status == "pendiente_asignacion", Delivery.courier_id.is_(None))
+        .values(courier_id=courier.id, status="asignado", assigned_at=utcnow(), claimed_via="repartidor")
+    )
+    if res.rowcount != 1:
+        db.rollback()
+        raise HTTPException(409, "Otro repartidor ya tomó esta entrega.")
+    db.commit()
+    dl = db.scalar(select(Delivery).options(selectinload(Delivery.request)).where(Delivery.id == delivery_id))
+    _announce_delivery_assignment(db, dl, courier)
+    return dl
+
+
+def _notify_couriers(db: Session, zone: str, text: str) -> int:
+    """Avisa a pocos repartidores activos (prioriza su zona). Cada aviso cuesta un mensaje de WhatsApp."""
+    n = int(get_settings().offer_notify_couriers or 0)
+    if n <= 0:
+        return 0
+    couriers = db.scalars(select(Courier).where(Courier.status == "activo").order_by(Courier.avg_rating.desc())).all()
+    zone_norm = (zone or "").strip().lower()
+    couriers = sorted(
+        couriers,
+        key=lambda c: 0 if zone_norm and any(zone_norm in str(z).lower() for z in (c.zones or [])) else 1,
+    )
+    sent = 0
+    for c in couriers:
+        if sent >= n:
+            break
+        ok, _ = is_courier_eligible(c)
+        if not ok or _active_orders(db, c.id) >= int(get_settings().courier_max_active_orders):
+            continue
+        whatsapp.send_text(c.phone, f"{text}\nEl primero que lo toma se lo lleva: {courier_portal_link(c.phone)}")
+        sent += 1
+    return sent
+
+
+def notify_pickup_offer(db: Session, pickup: Pickup) -> int:
+    if pickup.status != "pendiente_asignacion":
+        return 0
+    req = pickup.request
+    dest = "entrega directa al cliente" if req.service_mode == "inmediato" else req.destination_center_name
+    ganancia = (req.courier_fee_bs or 0) + (req.delivery_fee_bs or 0)
+    return _notify_couriers(
+        db,
+        req.pickup_zone,
+        f"🛵 Pedido disponible {req.code}: recojo en {req.pickup_zone} → {dest}, {req.num_items} paquete(s), "
+        f"ganas Bs {ganancia:.2f}{_when_txt(req.scheduled_at)}.",
+    )
+
+
+def notify_delivery_offer(db: Session, delivery: Delivery) -> int:
+    req = delivery.request
+    return _notify_couriers(
+        db,
+        req.delivery_zone,
+        f"🛵 Entrega disponible {req.code} a {req.delivery_zone}, ganas Bs {req.courier_fee_bs:.2f}"
+        f"{_when_txt(req.scheduled_at)}.",
+    )
 
 
 def record_transfer_evidence(

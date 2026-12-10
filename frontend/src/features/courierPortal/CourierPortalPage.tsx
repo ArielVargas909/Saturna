@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { ErrorNote, Field, Loading } from "../../components/ui";
 import { ApiError } from "../../lib/api";
-import { courierPortalApi, courierToken } from "./api";
+import { courierPortalApi, courierToken, type CourierOffer } from "./api";
 import { pickupLabel } from "../../lib/format";
 
 const PICKUP_STEPS = ["repartidor_asignado", "recogido", "en_transito_a_paqueteria", "entregado_en_paqueteria"];
@@ -83,7 +83,9 @@ export default function CourierPortalPage() {
   const handoverMut = useMutation({
     mutationFn: (val: string) => courierPortalApi.scanHandover(val.trim(), payMethod),
     onSuccess: (res) => {
-      setHandoverMsg(res.mensaje_repartidor ?? res.mensaje ?? "QR validado");
+      setHandoverMsg(
+        [res.mensaje_repartidor ?? res.mensaje ?? "QR validado", res.alerta_ubicacion].filter(Boolean).join(" "),
+      );
       setHandoverInput("");
       setHandoverOpen(false);
       qc.invalidateQueries({ queryKey: ["courier-dashboard"] });
@@ -216,7 +218,9 @@ export default function CourierPortalPage() {
 
         <ErrorNote error={qrMut.error} />
 
-        {data.saldo && (
+        <OffersSection />
+
+        {data.saldo && (data.modo_cobro !== "prepago" || data.saldo.deuda_bs !== 0) && (
           <div
             className={`rounded-2xl border p-4 text-xs ${
               data.saldo.bloqueado_por_deuda ? "border-rose-300 bg-rose-50" : "border-slate-200 bg-white"
@@ -464,5 +468,65 @@ export default function CourierPortalPage() {
         </section>
       </div>
     </div>
+  );
+}
+
+/** Pedidos disponibles: el primero que los acepta se los lleva. Sin datos personales hasta tomarlos. */
+function OffersSection() {
+  const qc = useQueryClient();
+  const [msg, setMsg] = useState("");
+  const offersQ = useQuery({ queryKey: ["courier-offers"], queryFn: courierPortalApi.offers, refetchInterval: 15000 });
+  const takeMut = useMutation({
+    mutationFn: (o: CourierOffer) => courierPortalApi.takeOffer(o.tipo, o.id),
+    onSuccess: (r) => {
+      setMsg(r.mensaje);
+      qc.invalidateQueries({ queryKey: ["courier-offers"] });
+      qc.invalidateQueries({ queryKey: ["courier-dashboard"] });
+    },
+    onError: () => qc.invalidateQueries({ queryKey: ["courier-offers"] }),
+  });
+  const o = offersQ.data;
+  return (
+    <section className="rounded-2xl border-2 border-amber-400 bg-white p-4 shadow-md">
+      <h2 className="text-sm font-bold text-slate-900">🛵 Pedidos disponibles ({o?.disponibles.length ?? 0})</h2>
+      <p className="mt-1 text-xs text-slate-500">
+        El primero que acepta se lo lleva. Verás la dirección y el teléfono al tomarlo.
+      </p>
+      {o && !o.puedo_tomar && o.motivo && (
+        <p className="mt-2 rounded-lg bg-rose-50 p-2 text-xs font-semibold text-rose-700">{o.motivo}</p>
+      )}
+      {msg && <p className="mt-2 rounded-lg bg-emerald-50 p-2 text-xs font-semibold text-emerald-900">{msg}</p>}
+      <ErrorNote error={takeMut.error || offersQ.error} />
+      <div className="mt-2 space-y-2">
+        {o?.disponibles.map((x) => (
+          <div key={`${x.tipo}-${x.id}`} className="flex items-center justify-between gap-2 rounded-xl border p-2.5 text-xs">
+            <div>
+              <p className="font-bold">
+                {x.tipo === "recojo" ? "Recojo" : "Entrega"} {x.codigo} ·{" "}
+                <span className="text-emerald-700">ganas Bs {x.ganancia_bs.toFixed(2)}</span>
+              </p>
+              <p className="text-slate-600">
+                {x.zona_recojo} → {x.destino} · {x.paquetes} paquete(s)
+                {x.programado_para ? ` · 🗓️ ${x.programado_para}` : ""}
+              </p>
+            </div>
+            <button
+              onClick={() => takeMut.mutate(x)}
+              disabled={takeMut.isPending || !o.puedo_tomar}
+              className="rounded-lg bg-amber-400 px-3 py-2 font-bold text-brand-900 disabled:opacity-50"
+            >
+              Tomar
+            </button>
+          </div>
+        ))}
+        {o && o.disponibles.length === 0 && <p className="text-xs text-slate-400">No hay pedidos por ahora.</p>}
+        {o && o.programados_proximos.length > 0 && (
+          <p className="text-[11px] text-slate-500">
+            Programados más adelante: {o.programados_proximos.map((x) => `${x.codigo} (${x.programado_para})`).join(", ")}.
+            Aparecen para tomar 90 minutos antes.
+          </p>
+        )}
+      </div>
+    </section>
   );
 }

@@ -209,7 +209,52 @@ def _reject(db: Session, row, pickup_id, actor_phone: str, qr_type: str, reason:
     raise HTTPException(status, msg)
 
 
-def courier_scan(db: Session, courier, raw_token: str, payment_method: str = "") -> dict:
+def _gps_check(
+    db: Session,
+    pickup: Pickup,
+    courier,
+    lat: float | None,
+    lng: float | None,
+    exp_lat: float | None,
+    exp_lng: float | None,
+    label: str,
+) -> str | None:
+    """Antifraude: si el repartidor escanea lejos del punto esperado se registra un incidente (no bloquea,
+    porque el GPS del celular puede fallar; la central lo revisa)."""
+    from app.core.config import get_settings
+    from app.modules.logistics.models import LogisticsIncident
+    from app.modules.logistics.pricing import haversine_km
+
+    if None in (lat, lng, exp_lat, exp_lng):
+        return None
+    dist = haversine_km(lat, lng, exp_lat, exp_lng)
+    tol = float(get_settings().scan_gps_tolerance_km or 0)
+    if tol <= 0 or dist <= tol:
+        return None
+    db.add(
+        LogisticsIncident(
+            tenant_id=pickup.request.tenant_id,
+            order_kind="pickup",
+            order_id=pickup.id,
+            courier_id=courier.id,
+            incident_type="ubicacion_sospechosa",
+            detail=f"QR de {label} escaneado a {dist:.1f} km del punto esperado (tolerancia {tol:.1f} km).",
+            reported_by_phone=courier.phone,
+        )
+    )
+    db.commit()
+    return f"Ojo: escaneaste a {dist:.1f} km del punto de {label}. Quedó registrado para revisión."
+
+
+def courier_scan(
+    db: Session,
+    courier,
+    raw_token: str,
+    payment_method: str = "",
+    *,
+    lat: float | None = None,
+    lng: float | None = None,
+) -> dict:
     """El repartidor escanea el QR del vendedor (recojo), de la paquetería (ingreso) o del cliente (entrega)."""
     from app.modules.logistics import service as log_svc
 
@@ -274,6 +319,8 @@ def courier_scan(db: Session, courier, raw_token: str, payment_method: str = "")
         )
         res = _complete_intake(db, pickup, tenant, row.issued_by_user_id, "repartidor", courier.phone)
         res["mensaje_repartidor"] = f"¡Listo! Ingreso registrado en {tenant.name}. Ya avisamos al vendedor y a cada comprador."
+        if warn := _gps_check(db, pickup, courier, lat, lng, tenant.latitude, tenant.longitude, "la paquetería"):
+            res["alerta_ubicacion"] = warn
         return res
 
     method = (payment_method or "").strip().lower()
@@ -304,9 +351,16 @@ def courier_scan(db: Session, courier, raw_token: str, payment_method: str = "")
         reason="Paquete recibido del vendedor" if qr_type == "recojo" else "Paquete entregado al cliente",
     )
     db.commit()
+    req = pickup.request
     if qr_type == "recojo":
-        return log_svc.mark_picked_up(db, pickup, courier, method)
-    return log_svc.mark_delivered_to_buyer(db, pickup, courier, method)
+        res = log_svc.mark_picked_up(db, pickup, courier, method)
+        warn = _gps_check(db, pickup, courier, lat, lng, req.pickup_lat, req.pickup_lng, "recojo del vendedor")
+    else:
+        res = log_svc.mark_delivered_to_buyer(db, pickup, courier, method)
+        warn = _gps_check(db, pickup, courier, lat, lng, req.dest_lat, req.dest_lng, "entrega al cliente")
+    if warn:
+        res["alerta_ubicacion"] = warn
+    return res
 
 
 def _complete_intake(db: Session, pickup: Pickup, tenant: Tenant, user_id: int | None, actor_role: str, actor_phone: str) -> dict:

@@ -8,6 +8,10 @@ os.environ["LLM_API_KEY"] = ""
 os.environ["WHATSAPP_APP_SECRET"] = ""
 os.environ["ENVIRONMENT"] = "test"
 os.environ["JWT_SECRET"] = "saturna-test-secret-32-bytes-minimo"
+# Las pruebas antiguas validan el modelo "comision"; las del modelo prepago y la toma de pedidos lo cambian
+# con monkeypatch (ver test_prepago_toma_y_antifraude.py)
+os.environ["BILLING_MODE"] = "comision"
+os.environ["OFFER_NOTIFY_COURIERS"] = "0"
 
 import pytest  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402

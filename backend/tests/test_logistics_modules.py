@@ -1,6 +1,7 @@
 """Pruebas integrales de los módulos aditivos de primera milla, última milla, repartidores,
 QR/PIN de entrega a domicilio, directorio curado de aliadas, comisiones y feature flags.
 """
+import re
 from decimal import Decimal
 
 from sqlalchemy import select
@@ -12,7 +13,12 @@ from app.modules.ai_agent import service as agent_svc
 from app.modules.ai_agent import tools as agent_tools
 from app.modules.logistics import pricing
 from app.modules.logistics.models import Courier, LogisticsIncident, PlatformCommission
-from app.modules.logistics.superadmin_auth import create_superadmin_account, create_superadmin_token
+from app.modules.logistics.superadmin_auth import (
+    create_courier_token,
+    create_superadmin_account,
+    create_superadmin_token,
+)
+from app.modules.notifications import whatsapp
 from app.modules.qr import service as qr_svc
 
 
@@ -126,7 +132,7 @@ def test_partner_directory_curated_only_and_correos_benchmark(client):
 
 
 def test_pickup_courier_lifecycle_privacy_and_rating_block(client, monkeypatch):
-    _setup_owner(client)
+    owner_headers = _setup_owner(client)
     super_headers = _setup_superadmin()
     # Desactiva temporalmente QR de ingreso obligatorio para validar el flujo de evidencia fotográfica directa
     monkeypatch.setattr(get_settings(), "feature_intake_qr", False)
@@ -149,9 +155,7 @@ def test_pickup_courier_lifecycle_privacy_and_rating_block(client, monkeypatch):
     assert rc.json()["status"] == "pendiente_verificacion"
     assert len(rc.json()["documents"]) == 3
 
-    rp = client.post(
-        "/logistics/pickups",
-        json={
+    pickup_body = {
             "seller_phone": "59171112222",
             "seller_name": "Tienda TikTok Moda",
             "seller_type": "domicilio_particular",
@@ -160,8 +164,10 @@ def test_pickup_courier_lifecycle_privacy_and_rating_block(client, monkeypatch):
             "weight_kg": 2.0,
             "num_items": 2,
             "destination_center_name": "Paquetería Illimani Test",
-        },
-    )
+    }
+    # Crear pedidos por API exige sesión (antes era público: cualquiera podía crear pedidos a nombre de otro)
+    assert client.post("/logistics/pickups", json=pickup_body).status_code == 401
+    rp = client.post("/logistics/pickups", headers=owner_headers, json=pickup_body)
     assert rp.status_code == 201, rp.text
     pickup_id = rp.json()["pickup_id"]
     # Vendedor recibe SOLO total_bs (Bs 12 base + Bs 1 lote + Bs 3 comisión = Bs 16), sin desglose interno
@@ -200,21 +206,23 @@ def test_pickup_courier_lifecycle_privacy_and_rating_block(client, monkeypatch):
         assert active_view["recojos"][0]["direccion_recojo"] == "Calle Rosendo Gutiérrez 500"
         assert active_view["recojos"][0]["contacto_telefono"] == "59171112222"
 
-    e1 = client.post(
-        "/logistics/evidence",
-        json={
-            "order_kind": "pickup",
-            "order_id": pickup_id,
-            "courier_phone": "59176543210",
-            "stage": "vendedor_repartidor",
-            "media_ref": "wa-foto-puerta-1",
-        },
-    )
+    ev_body = {
+        "order_kind": "pickup",
+        "order_id": pickup_id,
+        "courier_phone": "59176543210",
+        "stage": "vendedor_repartidor",
+        "media_ref": "wa-foto-puerta-1",
+    }
+    # Sin sesión de repartidor nadie puede marcar el recojo como hecho (antes bastaba saber el teléfono)
+    assert client.post("/logistics/evidence", json=ev_body).status_code == 401
+    courier_headers = {"Authorization": f"Bearer {create_courier_token(courier_id)}"}
+    e1 = client.post("/logistics/evidence", headers=courier_headers, json=ev_body)
     assert e1.status_code == 201
     assert e1.json()["estado"] == "recogido"
 
     e2 = client.post(
         "/logistics/evidence",
+        headers=courier_headers,
         json={
             "order_kind": "pickup",
             "order_id": pickup_id,
@@ -235,16 +243,15 @@ def test_pickup_courier_lifecycle_privacy_and_rating_block(client, monkeypatch):
         comm = db.scalar(select(PlatformCommission).where(PlatformCommission.order_kind == "recojo"))
         assert comm is not None and comm.commission_bs == Decimal("3.00")
 
-    rate = client.post(
-        "/logistics/ratings",
-        json={
+    rate_body = {
             "order_kind": "pickup",
             "order_id": pickup_id,
             "rater_phone": "59171112222",
             "stars": 2,
             "comment": "Llegó muy tarde",
-        },
-    )
+    }
+    assert client.post("/logistics/ratings", json=rate_body).status_code == 401
+    rate = client.post("/logistics/ratings", headers=owner_headers, json=rate_body)
     assert rate.status_code == 201
     assert rate.json()["bloqueado_7_dias"] is True
 
@@ -269,6 +276,7 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
     )
     cid = rc.json()["id"]
     client.patch(f"/admin/logistics/couriers/{cid}", headers=super_headers, json={"status": "activo"})
+    ch = {"Authorization": f"Bearer {create_courier_token(cid)}"}
 
     pkg_res = client.post(
         "/packages",
@@ -284,6 +292,7 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
 
     del_res = client.post(
         "/logistics/deliveries",
+        headers=owner_headers,
         json={
             "package_code": pkg_code,
             "buyer_phone": "72223333",
@@ -301,6 +310,7 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
 
     bad_qr = client.post(
         "/logistics/deliveries/validate-qr",
+        headers=ch,
         json={"delivery_id": delivery_id, "courier_phone": "59175551111", "token": "token-falso-123"},
     )
     assert bad_qr.status_code == 409
@@ -310,6 +320,7 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
 
     ok_qr = client.post(
         "/logistics/deliveries/validate-qr",
+        headers=ch,
         json={"delivery_id": delivery_id, "courier_phone": "59175551111", "token": qr_token},
     )
     assert ok_qr.status_code == 200, ok_qr.text
@@ -318,6 +329,7 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
 
     again = client.post(
         "/logistics/deliveries/validate-qr",
+        headers=ch,
         json={"delivery_id": delivery_id, "courier_phone": "59175551111", "token": qr_token},
     )
     assert again.status_code == 409
@@ -332,6 +344,7 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
     ).json()
     d2 = client.post(
         "/logistics/deliveries",
+        headers=owner_headers,
         json={
             "package_id": pkg2["id"],
             "buyer_phone": "72224444",
@@ -343,14 +356,21 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
     ).json()
     client.post(f"/admin/logistics/deliveries/{d2['delivery_id']}/assign", headers=super_headers, json={"courier_id": cid})
 
-    pin_res = client.post(f"/logistics/deliveries/{d2['delivery_id']}/backup-pin", params={"buyer_phone": "72224444"})
+    assert client.post(f"/logistics/deliveries/{d2['delivery_id']}/backup-pin").status_code == 401
+    pin_res = client.post(
+        f"/logistics/deliveries/{d2['delivery_id']}/backup-pin", headers=owner_headers, params={"buyer_phone": "72224444"}
+    )
     assert pin_res.status_code == 200
-    pin = pin_res.json()["pin"]
+    # El PIN ya no se devuelve en la respuesta: solo llega al WhatsApp del cliente
+    assert "pin" not in pin_res.json()
+    pin_msg = [m for m in whatsapp.SENT_LOG if m.get("to") == "59172224444" and "PIN de respaldo" in m.get("text", "")][-1]
+    pin = re.search(r"es (\d{6})", pin_msg["text"]).group(1)
     assert len(pin) == 6 and pin.isdigit()
 
     assert (
         client.post(
             "/logistics/deliveries/validate-pin",
+            headers=ch,
             json={"delivery_id": d2["delivery_id"], "courier_phone": "59175551111", "pin": "000000"},
         ).status_code
         == 409
@@ -358,6 +378,7 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
 
     ok_pin = client.post(
         "/logistics/deliveries/validate-pin",
+        headers=ch,
         json={"delivery_id": d2["delivery_id"], "courier_phone": "59175551111", "pin": pin},
     )
     assert ok_pin.status_code == 200
@@ -365,6 +386,7 @@ def test_delivery_qr_and_backup_pin_validation_and_incidents(client):
     assert (
         client.post(
             "/logistics/deliveries/validate-pin",
+            headers=ch,
             json={"delivery_id": d2["delivery_id"], "courier_phone": "59175551111", "pin": pin},
         ).status_code
         == 409

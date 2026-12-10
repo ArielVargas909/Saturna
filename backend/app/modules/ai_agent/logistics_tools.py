@@ -12,9 +12,10 @@ from fastapi import HTTPException
 from sqlalchemy import select
 
 from app.core.config import get_settings
+from app.core.timeutil import parse_pickup_datetime_utc, to_local, utcnow
 from app.modules.ai_agent import state_machine
+from app.modules.logistics import credits, pricing, qr_delivery
 from app.modules.logistics import partners as partners_svc
-from app.modules.logistics import pricing, qr_delivery
 from app.modules.logistics import service as log_svc
 from app.modules.logistics.models import Courier, Delivery, DeliveryRequest, Pickup, PickupRequest, Seller
 
@@ -27,6 +28,7 @@ COURIER_APPLY_RE = re.compile(
     r"\W+(?:\w+\W+){0,4}?(?:como |de |para )?(?:ser )?(?:repartidor|deliver[iy]|motorizado)(?:es)?\b)",
     re.I,
 )
+CREDITS_RE = re.compile(r"\bcr[eé]ditos?\b|recargar|recarga\b|mi saldo|cu[aá]ntos env[ií]os me quedan", re.I)
 LOCATION_RE = re.compile(r"\[UBICACION lat=(-?\d+(?:\.\d+)?) lng=(-?\d+(?:\.\d+)?)\]")
 LATLNG_RE = re.compile(r"(-?\d{1,2}\.\d+)\s*[,; ]\s*(-?\d{1,3}\.\d+)")
 
@@ -211,6 +213,26 @@ def cotizar_recojo(
         "cantidad_articulos": q["cantidad_articulos"],
         "nota": "Muestra solo el total del servicio completo en tono boliviano natural, sin desglose interno.",
     }
+    if credits.prepaid_mode():
+        need = credits.credits_needed(_to_int(num_articulos, 1), immediate)
+        seller = ctx.db.scalar(select(Seller).where(Seller.phone == ctx.phone))
+        have = None
+        if seller is not None:
+            credits.ensure_welcome(ctx.db, seller)
+            ctx.db.commit()
+            have = credits.balance(ctx.db, seller.id)
+        out.update(
+            {
+                "creditos_que_usa": need,
+                "creditos_disponibles": have if have is not None else get_settings().welcome_credits,
+                "tarifa_servicio_saturna_bs": round(need * get_settings().credit_price_bs, 2),
+                "nota": (
+                    "Di el total_bs (lo que paga al repartidor al recoger) y que la tarifa de servicio de Saturna "
+                    "se descuenta de sus créditos prepagados (creditos_que_usa de creditos_disponibles). "
+                    "Sin desglose interno."
+                ),
+            }
+        )
     if immediate:
         dq = pricing.quote_immediate_delivery(p_lat, p_lng, d_lat, d_lng)
         out.update(
@@ -338,9 +360,16 @@ def crear_pedido_recojo(
     modo_servicio: str = "paqueteria",
     ubicacion_recojo: str = "",
     ubicacion_cliente: str = "",
+    fecha_hora_programada: str = "",
 ) -> dict:
     if not get_settings().feature_first_mile_pickup:
         return {"error": "El servicio de recojo a domicilio no está habilitado por ahora."}
+    scheduled_at = None
+    has_clock = re.search(r"\d{1,2}(:\d{2})?\s*(am|pm|hrs?|horas)|\d{1,2}:\d{2}", horario or "", re.I)
+    if (fecha_hora_programada or "").strip() or has_clock:
+        when = parse_pickup_datetime_utc(horario or "", iso_hint=fecha_hora_programada or "")
+        if when is not None and when > utcnow() + log_svc.SCHEDULE_MIN_LEAD:
+            scheduled_at = when
     p_lat, p_lng = parse_latlng(ubicacion_recojo) if ubicacion_recojo else parse_latlng(direccion_recojo)
     d_lat, d_lng = parse_latlng(ubicacion_cliente)
     immediate = (modo_servicio or "").strip().lower() == "inmediato"
@@ -399,6 +428,7 @@ def crear_pedido_recojo(
             pickup_lng=p_lng,
             dest_lat=d_lat,
             dest_lng=d_lng,
+            scheduled_at=scheduled_at,
         )
     except HTTPException as exc:
         return {"error": str(exc.detail)}
@@ -415,6 +445,11 @@ def crear_pedido_recojo(
             "cuando se asigne, el vendedor recibirá un QR para mostrárselo al entregarle el paquete."
         ),
     }
+    if req.scheduled_at is not None:
+        out["programado_para"] = to_local(req.scheduled_at).strftime("%d/%m/%Y %H:%M")
+    if credits.prepaid_mode():
+        out["creditos_usados"] = quote.get("creditos_saturna", 0)
+        out["creditos_restantes"] = quote.get("creditos_restantes")
     if immediate:
         out["modo_servicio"] = "inmediato"
         out["precio_entrega_cliente_bs"] = float(req.delivery_fee_bs)
@@ -709,6 +744,22 @@ def calificar_repartidor(
         return {"error": str(exc.detail)}
 
 
+def consultar_creditos(ctx) -> dict:
+    """Saldo de créditos prepagados del vendedor y cómo recargar."""
+    if not credits.prepaid_mode():
+        return {"error": "Por ahora no usamos créditos: pagas el servicio al repartidor al recoger."}
+    seller = ctx.db.scalar(select(Seller).where(Seller.phone == ctx.phone))
+    if seller is None:
+        return {
+            "creditos_disponibles": get_settings().welcome_credits,
+            "nota": "Aún no tienes pedidos: al hacer el primero te regalamos estos créditos de prueba.",
+            "paquetes_a_la_venta": credits.packs(),
+        }
+    out = credits.seller_summary(ctx.db, seller)
+    ctx.db.commit()
+    return out
+
+
 def consultar_estado(ctx, codigo: str = "") -> dict:
     return log_svc.get_order_status(ctx.db, code=codigo, phone=ctx.phone)
 
@@ -733,10 +784,15 @@ LOGISTICS_REGISTRY = {
         adjuntar_documento_repartidor,
         ver_mi_pedido_asignado,
         solicitar_qr_ingreso,
+        consultar_creditos,
     )
 }
 
 LOGISTICS_SCHEMAS = {
+    "consultar_creditos": (
+        "Muestra cuántos créditos prepagados (envíos) le quedan al vendedor y cómo recargar.",
+        {"type": "object", "properties": {}},
+    ),
     "cotizar_recojo": (
         "Cotiza un recojo a domicilio del vendedor en La Paz con desglose completo en Bs.",
         {
@@ -810,6 +866,11 @@ LOGISTICS_SCHEMAS = {
                 "km_adicionales": {"type": "number"},
                 "num_articulos": {"type": "integer"},
                 "horario": {"type": "string"},
+                "fecha_hora_programada": {
+                    "type": "string",
+                    "description": "Si el vendedor pide una fecha y hora EXACTA: 'AAAA-MM-DD HH:MM' en hora de Bolivia. "
+                    "Vacío = lo antes posible.",
+                },
                 "modo_servicio": {"type": "string", "enum": ["paqueteria", "inmediato"]},
                 "paqueteria_destino": {
                     "type": "string",
@@ -976,6 +1037,8 @@ def allowed_logistics_tools(role: str) -> list[str]:
     if role == "seller":
         if s.feature_first_mile_pickup:
             out.extend(["registrar_vendedor", "cotizar_recojo", "crear_pedido_recojo", "consultar_estado"])
+            if s.billing_mode == "prepago":
+                out.append("consultar_creditos")
         if s.feature_partner_directory:
             out.append("recomendar_paqueteria")
         if s.feature_couriers:
@@ -1028,8 +1091,17 @@ def logistics_prompt_addon(role: str) -> str:
         "crear_pedido_recojo. Jamás menciones un precio que no te haya devuelto cotizar_recojo en este mismo paso.\n"
         "- PRECIO: el total que confirmas debe ser EXACTAMENTE el que cotizaste. Llama a crear_pedido_recojo con los "
         "mismos datos de la cotización y muestra el total_bs que devuelve; no sumes nada.\n"
-        "- PAGO: el vendedor paga el recojo al repartidor cuando lo recoge (efectivo o QR); en envío inmediato el "
-        "cliente paga la entrega al recibir (efectivo o QR). Díselo al confirmar.\n"
+        + (
+            "- PAGO (prepago): la tarifa de servicio de Saturna se paga por adelantado con CRÉDITOS (1 crédito = 1 "
+            "paquete; consultar_creditos muestra el saldo y cómo recargar). El vendedor paga al repartidor SOLO el "
+            "total_bs del recojo (efectivo o QR del repartidor); en envío inmediato el cliente paga la entrega al "
+            "recibir. Si faltan créditos, explícale cómo recargar.\n"
+            if get_settings().billing_mode == "prepago"
+            else "- PAGO: el vendedor paga el recojo al repartidor cuando lo recoge (efectivo o QR); en envío "
+            "inmediato el cliente paga la entrega al recibir (efectivo o QR). Díselo al confirmar.\n"
+        )
+        + "- PROGRAMADO: si el vendedor quiere el recojo en una fecha y hora exacta, pásala en "
+        "fecha_hora_programada ('AAAA-MM-DD HH:MM', hora de Bolivia) y confírmasela; si no dice nada, es lo antes posible.\n"
         "- MÚLTIPLES CLIENTES: pásalos TODOS en la lista `paquetes` de `crear_pedido_recojo` "
         "(uno por cliente). Jamás omitas destinatarios.\n"
         "- QR: el bot NUNCA genera ni envía QR al repartidor. El vendedor recibe un QR cuando se asigna el repartidor "
@@ -1125,6 +1197,18 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
         elif r.get("link_portal"):
             lines.append(f"Mira el estado y genera o escanea el QR aquí: {r['link_portal']}")
         return "\n".join(lines), used
+
+    # Saldo de créditos prepagados del vendedor
+    if ctx.role in ("seller", "buyer") and CREDITS_RE.search(text) and credits.prepaid_mode():
+        r = call("consultar_creditos")
+        if "error" in r:
+            return r["error"], used
+        packs_txt = ", ".join(f"{p['creditos']} envíos Bs {p['precio_bs']:.0f}" for p in r.get("paquetes_a_la_venta", []))
+        qr_txt = f" QR de pago: {r['qr_de_pago']}" if r.get("qr_de_pago") else ""
+        return (
+            f"Tienes {r['creditos_disponibles']} envío(s) disponibles (1 crédito = 1 paquete). "
+            f"Para recargar: {packs_txt}. {r.get('como_recargar', '')}{qr_txt}"
+        ).strip(), used
 
     # Consultas de códigos REC- o ENT-
     if m_ord := ORDER_CODE_RE.search(text):

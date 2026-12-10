@@ -12,7 +12,7 @@ from sqlalchemy.orm import selectinload
 from app.core.config import get_settings
 from app.core.deps import DB
 from app.models import Tenant
-from app.modules.logistics import economics, reports, service
+from app.modules.logistics import credits, economics, reports, service
 from app.modules.logistics import partners as partners_svc
 from app.modules.logistics.models import (
     Courier,
@@ -286,9 +286,10 @@ def superadmin_economics(
     recojos_mes: int = Query(300, ge=0, le=100000),
     paquetes_por_recojo: float = Query(2.0, ge=1, le=50),
     porcentaje_entrega: float = Query(0.3, ge=0, le=1),
-    suscripciones_basico: int = Query(2, ge=0, le=10000),
-    suscripciones_premium: int = Query(1, ge=0, le=10000),
+    suscripciones_basico: int = Query(0, ge=0, le=10000),
+    suscripciones_premium: int = Query(0, ge=0, le=10000),
     costo_equipo_bs: float = Query(0.0, ge=0, le=1_000_000),
+    modo_cobro: str = Query("", pattern="^(|prepago|comision)$"),
 ):
     """Viabilidad económica: proyección con los supuestos indicados y resultado real del mes en curso."""
     _require_superadmin_flag()
@@ -300,9 +301,34 @@ def superadmin_economics(
             basic_subscriptions=suscripciones_basico,
             premium_subscriptions=suscripciones_premium,
             team_cost_bs=costo_equipo_bs,
+            billing_mode=modo_cobro or None,
         ),
         "mes_actual": economics.actual_month(db),
     }
+
+
+class SellerCreditsIn(BaseModel):
+    creditos: int = Field(ge=-10000, le=10000)
+    monto_bs: float = Field(default=0.0, ge=0, le=100000)
+    nota: str = Field(default="", max_length=200)
+
+
+@router.get("/seller-credits")
+def superadmin_seller_credits(db: DB, _admin: CurrentSuperAdmin):
+    """Saldo de créditos prepagados de cada vendedor y paquetes a la venta."""
+    _require_superadmin_flag()
+    return {
+        "modo_cobro": get_settings().billing_mode,
+        "paquetes": credits.packs(),
+        "vendedores": credits.all_balances(db),
+    }
+
+
+@router.post("/sellers/{seller_id}/credits")
+def superadmin_add_seller_credits(seller_id: int, data: SellerCreditsIn, db: DB, _admin: CurrentSuperAdmin):
+    """Registra una compra de créditos ya pagada por QR (o un ajuste) y avisa al vendedor por WhatsApp."""
+    _require_superadmin_flag()
+    return credits.grant_purchase(db, seller_id, data.creditos, Decimal(str(data.monto_bs)), data.nota)
 
 
 @router.get("/reports/export")

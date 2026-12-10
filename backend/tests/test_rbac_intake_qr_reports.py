@@ -141,6 +141,7 @@ def test_intake_qr_flow_blocks_manual_close_triggers_arrival_and_logs_qr_events(
     # Vendedor registra envío con datos del comprador y contenido declarado
     rp = client.post(
         "/logistics/pickups",
+        headers=owner_headers,
         json={
             "seller_phone": "59174445555",
             "seller_name": "Moda La Paz TikTok",
@@ -171,8 +172,11 @@ def test_intake_qr_flow_blocks_manual_close_triggers_arrival_and_logs_qr_events(
     client.post(f"/superadmin/pickups/{pickup_id}/assign", headers=super_headers, json={"courier_id": cid})
 
     # Repartidor intenta cerrar en paquetería SIN que el encargado escanee el QR de ingreso -> queda en_transito_a_paqueteria
+    from app.modules.logistics.superadmin_auth import create_courier_token
+
     ev = client.post(
         "/logistics/evidence",
+        headers={"Authorization": f"Bearer {create_courier_token(cid)}"},
         json={
             "order_kind": "pickup",
             "order_id": pickup_id,
@@ -288,6 +292,7 @@ def test_handover_qrs_seller_shows_center_generates_courier_scans(client, monkey
 
     rp = client.post(
         "/logistics/pickups",
+        headers=owner_headers,
         json={
             "seller_phone": "59174446666",
             "seller_name": "Tienda Norte",
@@ -346,6 +351,7 @@ def test_multi_recipient_pickup_creates_individual_packages_and_notifies_all_buy
     # Vendedor registra 1 recojo con 3 paquetes para 3 compradores distintos
     rp = client.post(
         "/logistics/pickups",
+        headers=owner_headers,
         json={
             "seller_phone": "59167656099",
             "seller_name": "Tienda San Pedro",

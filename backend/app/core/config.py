@@ -59,10 +59,33 @@ class Settings(BaseSettings):
     # Imagen del QR de cobro de la plataforma (banco) que el repartidor muestra si le pagan con QR
     payment_qr_url: str = ""
     # Si la deuda de comisión del repartidor supera este monto, no se le asignan pedidos hasta que pague
+    # (solo aplica al modo "comision"; en "prepago" Saturna no toca el dinero del repartidor)
     courier_debt_limit_bs: float = 100.0
+    # Modelo de cobro de Saturna (ver docs/VIABILIDAD_ECONOMICA.md):
+    # - prepago: el vendedor compra créditos por QR antes del recojo; 1 crédito = 1 paquete. El repartidor cobra
+    #   solo su tarifa y se la queda entera. La comisión de entrega a domicilio se factura a la paquetería.
+    # - comision: modelo anterior (Bs 3 dentro del total, el repartidor la cobra y luego la liquida a Saturna).
+    billing_mode: Literal["prepago", "comision"] = "prepago"
+    credit_price_bs: float = Field(default=2.5, ge=0)
+    # Paquetes de créditos "cantidad:precio_bs" separados por coma
+    credit_packs: str = "20:50,50:115,100:210"
+    # Créditos de regalo al registrarse (prueba gratis; también sirve para la demo de la feria)
+    welcome_credits: int = Field(default=10, ge=0)
+    # Créditos extra que consume un envío inmediato (vendedor → cliente, sin paquetería)
+    immediate_delivery_credits: int = Field(default=1, ge=0)
+    # Toma de pedidos por el repartidor: a cuántos repartidores activos avisar por WhatsApp de un pedido nuevo
+    offer_notify_couriers: int = Field(default=1, ge=0)
+    # Pedidos activos que puede tener a la vez un repartidor (evita que alguien acapare pedidos)
+    courier_max_active_orders: int = Field(default=3, ge=1)
+    # Un pedido programado aparece a los repartidores desde esta cantidad de minutos antes de la hora
+    scheduled_offer_lead_minutes: int = Field(default=90, ge=0)
+    # Antifraude: pedidos abiertos que puede tener un vendedor nuevo (sin recojos completados)
+    new_seller_max_open_orders: int = Field(default=3, ge=1)
+    # Antifraude: distancia máxima (km) entre el GPS del repartidor al escanear y el punto esperado
+    scan_gps_tolerance_km: float = Field(default=0.8, ge=0)
     superadmin_jwt_secret: str = Field(default="", validation_alias="SUPERADMIN_JWT_SECRET")
     # Referencia interna de tipo de cambio (Bs/USD); nunca se muestra al usuario final
-    internal_usd_bob_rate: float = 12.10
+    internal_usd_bob_rate: float = 11.96
 
     # Modelo económico (ajustable sin tocar código; ver docs/VIABILIDAD_ECONOMICA.md)
     commission_pickup_bs: float = Field(default=3.0, ge=0)
@@ -70,12 +93,24 @@ class Settings(BaseSettings):
     # Cupo mensual de mensajes IA de vendedores y repartidores, pagado por la plataforma (0 = sin tope)
     platform_ai_monthly_limit: int = Field(default=5000, ge=0)
     # Supuestos de costo para el cálculo de viabilidad (verificar con tarifas vigentes)
-    cost_whatsapp_template_usd: float = 0.012
+    # Meta, Bolivia ("Resto de Latinoamérica"), desde 1-oct-2026: USD 0,0113 por mensaje de utilidad y también por
+    # respuesta de servicio dentro de las 24 h, después de 1.000 respuestas gratis al mes por número.
+    cost_whatsapp_template_usd: float = 0.0113
+    cost_whatsapp_service_usd: float = 0.0113
+    whatsapp_free_service_messages: int = 1000
     cost_llm_message_usd: float = 0.0005
-    cost_fixed_monthly_bs: float = 300.0
+    # Infraestructura (Render + Neon de pago), contador/facturación; sin sueldos
+    cost_fixed_monthly_bs: float = 850.0
     whatsapp_templates_per_pickup: float = 3.0
     whatsapp_templates_per_package: float = 1.0
+    # Respuestas del bot al vendedor por recojo (mensajes de servicio)
+    whatsapp_service_per_pickup: float = 6.0
     ai_messages_per_order: float = 8.0
+    # Impuestos sobre los ingresos de Saturna: IVA 13 % (va aparte en la factura) e IT 3 %
+    tax_iva_rate: float = 0.13
+    tax_it_rate: float = 0.03
+    # Parte de la comisión cobrada en efectivo que no se recupera (solo modo "comision")
+    bad_debt_rate: float = 0.05
 
     # Modelo de lenguaje (vacío = agente offline por reglas; soporta Gemini y Anthropic)
     llm_api_key: str = ""

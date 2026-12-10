@@ -26,6 +26,47 @@ async function courierFetch<T>(path: string, init: RequestInit = {}): Promise<T>
   return body as T;
 }
 
+export interface CourierOffer {
+  tipo: "recojo" | "entrega";
+  id: number;
+  codigo: string;
+  modo_servicio: string;
+  zona_recojo: string;
+  destino: string;
+  paquetes: number;
+  peso_kg: number | null;
+  ganancia_bs: number;
+  programado_para: string | null;
+  confianza_vendedor: string | null;
+  publicado: string;
+}
+
+export interface CourierOffers {
+  disponibles: CourierOffer[];
+  programados_proximos: CourierOffer[];
+  puedo_tomar: boolean;
+  motivo: string;
+}
+
+/** GPS del celular al escanear (antifraude). Si el usuario no da permiso o tarda, se escanea sin GPS. */
+export function currentPosition(timeoutMs = 4000): Promise<{ lat: number; lng: number } | null> {
+  if (!("geolocation" in navigator)) return Promise.resolve(null);
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), timeoutMs);
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        clearTimeout(timer);
+        resolve({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+      { enableHighAccuracy: true, timeout: timeoutMs, maximumAge: 60000 },
+    );
+  });
+}
+
 export interface CourierDashboard {
   repartidor: {
     id: number;
@@ -44,6 +85,7 @@ export interface CourierDashboard {
   };
   cobros?: { efectivo_bs: number; qr_bs: number; total_bs: number; cantidad: number };
   qr_cobro_url?: string;
+  modo_cobro?: "prepago" | "comision";
   saldo?: {
     comisiones_en_efectivo_bs: number;
     cobrado_por_qr_para_repartidor_bs: number;
@@ -96,11 +138,25 @@ export const courierPortalApi = {
     courierFetch<{ generico: boolean; imagen: string; monto_bs: number; nota?: string }>(
       `/courier-portal/payment-qr?${new URLSearchParams({ monto: monto.toFixed(2), concepto }).toString()}`,
     ),
-  scanHandover: (token: string, metodoPago: "efectivo" | "qr") =>
-    courierFetch<{ ok: boolean; codigo?: string; estado?: string; mensaje?: string; mensaje_repartidor?: string }>(
-      "/courier-portal/scan",
-      { method: "POST", body: JSON.stringify({ token, metodo_pago: metodoPago }) },
-    ),
+  scanHandover: async (token: string, metodoPago: "efectivo" | "qr") => {
+    const pos = await currentPosition();
+    return courierFetch<{
+      ok: boolean;
+      codigo?: string;
+      estado?: string;
+      mensaje?: string;
+      mensaje_repartidor?: string;
+      alerta_ubicacion?: string;
+    }>("/courier-portal/scan", {
+      method: "POST",
+      body: JSON.stringify({ token, metodo_pago: metodoPago, ...(pos ?? {}) }),
+    });
+  },
+  offers: () => courierFetch<CourierOffers>("/courier-portal/offers"),
+  takeOffer: (tipo: "recojo" | "entrega", id: number) =>
+    courierFetch<{ ok: boolean; mensaje: string; codigo: string }>(`/courier-portal/offers/${tipo}/${id}/take`, {
+      method: "POST",
+    }),
   validateQR: (deliveryId: number, token: string) =>
     courierFetch<{ ok: boolean; mensaje: string }>("/courier-portal/deliveries/validate-qr", {
       method: "POST",
