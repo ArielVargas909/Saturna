@@ -6,7 +6,7 @@ from decimal import Decimal
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.orm import Session, object_session, selectinload
 
 from app.core.config import get_settings
 from app.core.phone import normalize_phone
@@ -18,6 +18,7 @@ from app.modules.logistics.models import (
     Courier,
     CourierDocument,
     CourierRating,
+    CourierSettlement,
     Delivery,
     DeliveryRequest,
     OrderPayment,
@@ -107,7 +108,69 @@ def is_courier_eligible(courier: Courier, now=None) -> tuple[bool, str]:
     if courier.blocked_until is not None and courier.blocked_until > now:
         until = to_local(courier.blocked_until).strftime("%d/%m/%Y %H:%M")
         return False, f"Repartidor bloqueado por calificación < 4.0 hasta {until}."
+    db = object_session(courier)
+    if db is not None:
+        bal = courier_balance(db, courier.id)
+        if bal["bloqueado_por_deuda"]:
+            return False, (
+                f"{courier.name} debe Bs {bal['deuda_bs']:.2f} de comisiones (límite Bs {bal['limite_bs']:.2f}). "
+                "No recibe pedidos hasta pagar."
+            )
     return True, ""
+
+
+def courier_balance(db: Session, courier_id: int) -> dict:
+    """Saldo del repartidor con Saturna.
+
+    - Cobro en efectivo: el repartidor se queda con todo y le debe a Saturna la comisión.
+    - Cobro con QR: la plata entra a Saturna y Saturna le debe al repartidor su parte (monto - comisión).
+    - Liquidaciones: pagos registrados por el superadmin (positivo = el repartidor pagó).
+    deuda_bs > 0 = el repartidor debe; < 0 = Saturna le debe.
+    """
+    pays = db.scalars(select(OrderPayment).where(OrderPayment.courier_id == courier_id)).all()
+    settled = db.scalar(
+        select(func.coalesce(func.sum(CourierSettlement.amount_bs), 0)).where(CourierSettlement.courier_id == courier_id)
+    )
+    debe_efectivo = sum(float(p.commission_bs) for p in pays if p.method == "efectivo")
+    saturna_debe_qr = sum(float(p.amount_bs) - float(p.commission_bs) for p in pays if p.method == "qr")
+    pagado = float(settled or 0)
+    deuda = round(debe_efectivo - saturna_debe_qr - pagado, 2)
+    limite = float(get_settings().courier_debt_limit_bs or 0)
+    return {
+        "comisiones_en_efectivo_bs": round(debe_efectivo, 2),
+        "cobrado_por_qr_para_repartidor_bs": round(saturna_debe_qr, 2),
+        "liquidado_bs": round(pagado, 2),
+        "deuda_bs": deuda,
+        "limite_bs": limite,
+        "bloqueado_por_deuda": limite > 0 and deuda > limite,
+    }
+
+
+def register_settlement(db: Session, courier_id: int, amount_bs: Decimal, method: str = "qr", note: str = "") -> dict:
+    courier = db.get(Courier, courier_id)
+    if courier is None:
+        raise HTTPException(404, "Repartidor no encontrado")
+    if amount_bs == 0:
+        raise HTTPException(422, "El monto no puede ser cero")
+    db.add(CourierSettlement(courier_id=courier_id, amount_bs=amount_bs, method=method[:16], note=note[:200]))
+    db.commit()
+    bal = courier_balance(db, courier_id)
+    if amount_bs > 0:
+        whatsapp.send_text(
+            courier.phone,
+            f"Recibimos tu pago de Bs {amount_bs:.2f}. Tu saldo pendiente con Saturna es Bs {max(bal['deuda_bs'], 0):.2f}.",
+        )
+    return {"ok": True, "repartidor": courier.name, **bal}
+
+
+def courier_balances(db: Session) -> list[dict]:
+    couriers = db.scalars(select(Courier).order_by(Courier.name)).all()
+    out = []
+    for c in couriers:
+        bal = courier_balance(db, c.id)
+        if bal["comisiones_en_efectivo_bs"] or bal["cobrado_por_qr_para_repartidor_bs"] or bal["liquidado_bs"]:
+            out.append({"courier_id": c.id, "nombre": c.name, "telefono": c.phone, **bal})
+    return out
 
 
 def register_seller(
@@ -591,7 +654,16 @@ def buyer_answer_immediate(db: Session, pickup: Pickup, accepted: bool) -> str:
 PAYMENT_METHODS = ("efectivo", "qr")
 
 
-def record_payment(db: Session, pickup: Pickup, courier: Courier, *, payer: str, method: str, amount: Decimal) -> None:
+def record_payment(
+    db: Session,
+    pickup: Pickup,
+    courier: Courier,
+    *,
+    payer: str,
+    method: str,
+    amount: Decimal,
+    commission: Decimal = Decimal("0.00"),
+) -> None:
     """Registra el cobro que hizo el repartidor (una vez por pagador y pedido)."""
     exists = db.scalar(select(OrderPayment.id).where(OrderPayment.pickup_id == pickup.id, OrderPayment.payer == payer))
     if exists is not None or amount <= 0:
@@ -605,6 +677,7 @@ def record_payment(db: Session, pickup: Pickup, courier: Courier, *, payer: str,
             payer_phone=req.seller_phone if payer == "vendedor" else req.buyer_phone,
             method=method,
             amount_bs=amount,
+            commission_bs=commission,
             courier_id=courier.id,
         )
     )
@@ -619,7 +692,15 @@ def mark_picked_up(db: Session, pickup: Pickup, courier: Courier, method: str = 
     req = pickup.request
     pickup.status = "recogido"
     pickup.picked_up_at = utcnow()
-    record_payment(db, pickup, courier, payer="vendedor", method=method, amount=Decimal(str(req.total_bs or 0)))
+    record_payment(
+        db,
+        pickup,
+        courier,
+        payer="vendedor",
+        method=method,
+        amount=Decimal(str(req.total_bs or 0)),
+        commission=Decimal(str(req.platform_commission_bs or pricing.commission_pickup_bs())),
+    )
     db.commit()
     if req.service_mode == "inmediato":
         dest_txt = f"{req.buyer_name}"
@@ -669,7 +750,15 @@ def mark_delivered_to_buyer(db: Session, pickup: Pickup, courier: Courier, metho
     """El repartidor escaneó el QR del cliente en el envío inmediato: entrega cerrada, cobro y comisión registrados."""
     req = pickup.request
     now = utcnow()
-    record_payment(db, pickup, courier, payer="cliente", method=method, amount=Decimal(str(req.delivery_fee_bs or 0)))
+    record_payment(
+        db,
+        pickup,
+        courier,
+        payer="cliente",
+        method=method,
+        amount=Decimal(str(req.delivery_fee_bs or 0)),
+        commission=pricing.commission_delivery_bs(),
+    )
     pickup.status = "entregado_al_comprador"
     pickup.delivered_to_center_at = now
     existing = db.scalar(

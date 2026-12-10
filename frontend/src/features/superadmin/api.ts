@@ -217,7 +217,26 @@ export interface EconomicsResult {
   };
 }
 
+export interface CourierBalance {
+  courier_id: number;
+  nombre: string;
+  telefono: string;
+  comisiones_en_efectivo_bs: number;
+  cobrado_por_qr_para_repartidor_bs: number;
+  liquidado_bs: number;
+  deuda_bs: number;
+  limite_bs: number;
+  bloqueado_por_deuda: boolean;
+}
+
 export const superAdminApi = {
+  courierBalances: () =>
+    superFetch<{ limite_bs: number; repartidores: CourierBalance[] }>("/superadmin/courier-balances"),
+  registerSettlement: (courierId: number, amount_bs: number, method: string, note = "") =>
+    superFetch<CourierBalance & { ok: boolean }>(`/superadmin/couriers/${courierId}/settlements`, {
+      method: "POST",
+      body: JSON.stringify({ amount_bs, method, note }),
+    }),
   economics: (p: EconomicsParams) =>
     superFetch<EconomicsResult>(
       `/superadmin/economics?${new URLSearchParams(

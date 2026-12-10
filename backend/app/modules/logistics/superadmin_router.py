@@ -2,6 +2,8 @@
 
 RBAC estricto: ningún token de paquetería (owner/operator) ni de repartidor puede acceder a estas rutas.
 """
+from decimal import Decimal
+
 from fastapi import APIRouter, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -339,6 +341,25 @@ def superadmin_assign_delivery(delivery_id: int, data: AssignCourierIn, db: DB, 
     _require_superadmin_flag()
     d = service.assign_delivery_courier(db, delivery_id, data.courier_id, admin_user_id=None)
     return {"ok": True, "delivery_id": d.id, "courier_id": d.courier_id, "status": d.status}
+
+
+class SettlementIn(BaseModel):
+    amount_bs: Decimal = Field(description="> 0: el repartidor pagó su deuda; < 0: Saturna le pagó al repartidor")
+    method: str = Field(default="qr", max_length=16)
+    note: str = Field(default="", max_length=200)
+
+
+@router.get("/courier-balances")
+def superadmin_courier_balances(db: DB, _admin: CurrentSuperAdmin):
+    """Liquidación: cuánto debe cada repartidor (comisiones cobradas en efectivo) o cuánto le debe Saturna (QR)."""
+    _require_superadmin_flag()
+    return {"limite_bs": get_settings().courier_debt_limit_bs, "repartidores": service.courier_balances(db)}
+
+
+@router.post("/couriers/{courier_id}/settlements", status_code=201)
+def superadmin_register_settlement(courier_id: int, data: SettlementIn, db: DB, _admin: CurrentSuperAdmin):
+    _require_superadmin_flag()
+    return service.register_settlement(db, courier_id, data.amount_bs, data.method, data.note)
 
 
 @router.patch("/couriers/{courier_id}")

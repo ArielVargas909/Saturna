@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     courier_portal_url: str = ""
     # Imagen del QR de cobro de la plataforma (banco) que el repartidor muestra si le pagan con QR
     payment_qr_url: str = ""
+    # Si la deuda de comisión del repartidor supera este monto, no se le asignan pedidos hasta que pague
+    courier_debt_limit_bs: float = 100.0
     superadmin_jwt_secret: str = Field(default="", validation_alias="SUPERADMIN_JWT_SECRET")
     # Referencia interna de tipo de cambio (Bs/USD); nunca se muestra al usuario final
     internal_usd_bob_rate: float = 12.10

@@ -358,5 +358,19 @@ class OrderPayment(Base):
     payer_phone: Mapped[str] = mapped_column(String(20), default="")
     method: Mapped[str] = mapped_column(String(16))  # efectivo | qr
     amount_bs: Mapped[Decimal] = mapped_column(MONEY)
+    # Parte de Saturna dentro de este cobro (comisión). Si fue en efectivo, el repartidor la debe a la plataforma.
+    commission_bs: Mapped[Decimal] = mapped_column(MONEY, default=Decimal("0.00"), server_default="0")
     courier_id: Mapped[int | None] = mapped_column(ForeignKey("couriers.id"), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
+class CourierSettlement(Base):
+    """Pago de liquidación: monto > 0 = el repartidor pagó su deuda a Saturna; < 0 = Saturna le pagó al repartidor."""
+
+    __tablename__ = "courier_settlements"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    courier_id: Mapped[int] = mapped_column(ForeignKey("couriers.id"), index=True)
+    amount_bs: Mapped[Decimal] = mapped_column(MONEY)
+    method: Mapped[str] = mapped_column(String(16), default="qr")
+    note: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

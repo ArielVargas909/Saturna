@@ -204,3 +204,54 @@ def test_courier_must_say_how_seller_paid_and_payments_are_summarized(client, mo
     assert ok.json()["cobro"] == {"pagador": "vendedor", "metodo": "qr", "monto_bs": r["total_bs"]}
     dash = client.get("/courier-portal/dashboard", headers=h_courier).json()
     assert dash["cobros"]["qr_bs"] == r["total_bs"] and dash["cobros"]["efectivo_bs"] == 0
+
+
+def test_courier_keeps_cash_owes_commission_and_is_blocked_over_limit(client, monkeypatch):
+    from app.modules.logistics.superadmin_auth import create_superadmin_account, create_superadmin_token
+
+    _offline(monkeypatch)
+    make_tenant(client)
+    monkeypatch.setattr(get_settings(), "courier_debt_limit_bs", 5.0)
+    cid, h_courier = _courier(client, "59179990033")
+
+    def pickup_and_pay(method):
+        with SessionLocal() as db:
+            ctx = Ctx(db=db, phone="59170006666", role="seller")
+            r = lt.crear_pedido_recojo(
+                ctx, direccion_recojo="Calle 2", zona="Miraflores", paqueteria_destino="Paquetería Sol",
+                paquetes=[{"comprador_nombre": "Luis", "comprador_telefono": "73505592", "contenido": "Polera"}])
+            whatsapp.SENT_LOG.clear()
+            log_svc.assign_pickup_courier(db, r["pickup_id"], cid)
+            cap = [m for m in whatsapp.SENT_LOG if m.get("type") == "image"][0]["caption"]
+        tok = cap.split("Código: ")[1].strip()
+        res = client.post("/courier-portal/scan", headers=h_courier, json={"token": tok, "metodo_pago": method})
+        assert res.status_code == 200
+        return r
+
+    r1 = pickup_and_pay("efectivo")  # se queda con todo; debe la comisión (Bs 3)
+    saldo = client.get("/courier-portal/dashboard", headers=h_courier).json()["saldo"]
+    assert saldo["deuda_bs"] == 3.0 and saldo["bloqueado_por_deuda"] is False
+    pickup_and_pay("efectivo")  # deuda 6 > límite 5 -> bloqueado
+    with SessionLocal() as db:
+        ctx = Ctx(db=db, phone="59170006666", role="seller")
+        r3 = lt.crear_pedido_recojo(
+            ctx, direccion_recojo="Calle 2", zona="Miraflores", paqueteria_destino="Paquetería Sol",
+            paquetes=[{"comprador_nombre": "Luis", "comprador_telefono": "73505592", "contenido": "Polera"}])
+        try:
+            log_svc.assign_pickup_courier(db, r3["pickup_id"], cid)
+            raise AssertionError("debió bloquearse por deuda")
+        except Exception as exc:
+            assert "debe Bs 6.00" in str(getattr(exc, "detail", exc))
+    # El superadmin registra el pago de la deuda -> vuelve a recibir pedidos
+    with SessionLocal() as db:
+        admin = create_superadmin_account(db, email="boss2@saturna.com", name="Boss", password="SuperSecret2026!")
+        h_admin = {"Authorization": f"Bearer {create_superadmin_token(admin.id)}"}
+    bals = client.get("/superadmin/courier-balances", headers=h_admin).json()["repartidores"]
+    assert bals[0]["deuda_bs"] == 6.0
+    paid = client.post(f"/superadmin/couriers/{cid}/settlements", headers=h_admin, json={"amount_bs": 6, "method": "qr"})
+    assert paid.status_code == 201 and paid.json()["deuda_bs"] == 0
+    with SessionLocal() as db:
+        log_svc.assign_pickup_courier(db, r3["pickup_id"], cid)
+    # Cobro con QR: Saturna recibe el dinero y le debe al repartidor su parte
+    qr = client.get("/courier-portal/payment-qr", headers=h_courier, params={"monto": r1["total_bs"], "concepto": "REC"})
+    assert qr.json()["generico"] is True and qr.json()["imagen"].startswith("data:image/png;base64,")

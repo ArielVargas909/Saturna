@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ErrorNote, Field, Loading } from "../../components/ui";
 import { superAdminApi, superToken, type ReportPeriod } from "./api";
+import SettlementsPanel from "./SettlementsPanel";
 import EconomicsPanel from "./EconomicsPanel";
 
 type TabKey = "reports" | "viability" | "orders" | "couriers" | "partners" | "qrevents" | "incidents";
@@ -283,6 +284,8 @@ export default function SuperAdminPage() {
             )}
           </div>
         )}
+
+        <SettlementsPanel />
 
         <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
           {(

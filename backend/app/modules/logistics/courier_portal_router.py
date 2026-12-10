@@ -178,6 +178,7 @@ def courier_dashboard(db: DB, courier: CurrentCourier):
             "total_ganado_bs": round(completed_pickup_bs + completed_delivery_bs, 2),
         },
         "cobros": service.payments_summary(db, courier_id=courier.id),
+        "saldo": service.courier_balance(db, courier.id),
         "qr_cobro_url": get_settings().payment_qr_url,
         "recojos": orders["recojos"],
         "entregas": orders["entregas"],
@@ -201,6 +202,23 @@ def courier_submit_evidence(data: CourierEvidenceIn, db: DB, courier: CurrentCou
 class CourierScanIn(BaseModel):
     token: str = Field(min_length=6, max_length=200)
     metodo_pago: str = Field(default="", max_length=16)
+
+
+@router.get("/payment-qr")
+def courier_payment_qr(courier: CurrentCourier, monto: float = 0.0, concepto: str = ""):
+    """QR de cobro que muestra el repartidor: el del banco de Saturna (PAYMENT_QR_URL) o uno genérico de demostración."""
+    _require_courier_portal_flag()
+    url = get_settings().payment_qr_url
+    if url:
+        return {"generico": False, "imagen": url, "monto_bs": round(monto, 2)}
+    concept = "".join(ch for ch in concepto if ch.isalnum() or ch in "- ")[:40] or "Saturna"
+    payload = f"SATURNA-PAGO|BOB|{monto:.2f}|{concept}|repartidor {courier.id}"
+    return {
+        "generico": True,
+        "imagen": qr_service.qr_data_uri(payload),
+        "monto_bs": round(monto, 2),
+        "nota": "QR de demostración de Saturna (configura PAYMENT_QR_URL con el QR de tu banco para cobros reales).",
+    }
 
 
 @router.post("/scan")

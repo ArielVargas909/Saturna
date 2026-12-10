@@ -21,7 +21,12 @@ export default function CourierPortalPage() {
   const [handoverInput, setHandoverInput] = useState("");
   const [handoverMsg, setHandoverMsg] = useState("");
   const [payMethod, setPayMethod] = useState<"efectivo" | "qr">("efectivo");
-  const [showPayQr, setShowPayQr] = useState(false);
+  const [payQr, setPayQr] = useState<{ titulo: string; imagen: string; monto: number; nota?: string } | null>(null);
+  const payQrMut = useMutation({
+    mutationFn: ({ monto, concepto }: { monto: number; concepto: string; titulo: string }) =>
+      courierPortalApi.paymentQR(monto, concepto),
+    onSuccess: (r, v) => setPayQr({ titulo: v.titulo, imagen: r.imagen, monto: r.monto_bs, nota: r.nota }),
+  });
 
   const reqMut = useMutation({
     mutationFn: () => courierPortalApi.requestCode(phone),
@@ -174,12 +179,59 @@ export default function CourierPortalPage() {
           {data.cobros && (
             <p className="mt-2 border-t border-white/20 pt-2 text-[11px] text-slate-200">
               Cobrado a clientes: Bs {data.cobros.total_bs.toFixed(2)} (💵 efectivo Bs {data.cobros.efectivo_bs.toFixed(2)}{" "}
-              por rendir · 📱 QR Bs {data.cobros.qr_bs.toFixed(2)})
+              te lo quedas · 📱 QR Bs {data.cobros.qr_bs.toFixed(2)})
             </p>
           )}
         </div>
 
         <ErrorNote error={qrMut.error} />
+
+        {data.saldo && (
+          <div
+            className={`rounded-2xl border p-4 text-xs ${
+              data.saldo.bloqueado_por_deuda ? "border-rose-300 bg-rose-50" : "border-slate-200 bg-white"
+            }`}
+          >
+            <p className="font-bold text-slate-900">Mi saldo con Saturna</p>
+            <p className="mt-1 text-lg font-black">
+              {data.saldo.deuda_bs >= 0
+                ? `Debes Bs ${data.saldo.deuda_bs.toFixed(2)}`
+                : `Saturna te debe Bs ${(-data.saldo.deuda_bs).toFixed(2)}`}
+            </p>
+            <p className="text-slate-500">
+              Te quedas con el efectivo que cobras y le debes a Saturna su comisión. Lo que te pagan por QR entra a
+              Saturna y te devolvemos tu parte. Límite de deuda: Bs {data.saldo.limite_bs.toFixed(2)}.
+            </p>
+            {data.saldo.bloqueado_por_deuda && (
+              <p className="mt-1 font-semibold text-rose-700">Pasaste el límite: no recibirás pedidos hasta pagar.</p>
+            )}
+            {data.saldo.deuda_bs > 0 && (
+              <button
+                onClick={() =>
+                  payQrMut.mutate({ monto: data.saldo!.deuda_bs, concepto: "Deuda repartidor", titulo: "Pagar mi deuda" })
+                }
+                className="mt-2 rounded-lg bg-brand-900 px-3 py-1.5 font-bold text-white"
+              >
+                📱 Pagar mi deuda con QR
+              </button>
+            )}
+          </div>
+        )}
+
+        {payQr && (
+          <div className="rounded-2xl border-2 border-emerald-500 bg-white p-4 text-center shadow-md">
+            <div className="flex items-center justify-between text-xs font-bold text-slate-700">
+              <span>{payQr.titulo}</span>
+              <button onClick={() => setPayQr(null)} className="text-slate-500 underline">
+                Cerrar
+              </button>
+            </div>
+            <p className="mt-1 text-2xl font-black text-slate-900">Bs {payQr.monto.toFixed(2)}</p>
+            <img src={payQr.imagen} alt="QR de pago" className="mx-auto my-2 h-56 w-56 rounded-lg border bg-white p-2" />
+            {payQr.nota && <p className="text-[11px] text-slate-400">{payQr.nota}</p>}
+          </div>
+        )}
+        <ErrorNote error={payQrMut.error} />
 
         <section className="rounded-2xl border-2 border-cyan-500 bg-white p-4 shadow-md">
           <h2 className="text-sm font-bold text-slate-900">Escanear QR de traspaso</h2>
@@ -202,19 +254,7 @@ export default function CourierPortalPage() {
                   {m === "efectivo" ? "💵 Efectivo" : "📱 QR"}
                 </button>
               ))}
-              {data.qr_cobro_url && (
-                <button
-                  type="button"
-                  onClick={() => setShowPayQr((v) => !v)}
-                  className="ml-auto text-cyan-700 underline"
-                >
-                  {showPayQr ? "Ocultar QR de cobro" : "Mostrar QR de cobro"}
-                </button>
-              )}
             </div>
-            {showPayQr && data.qr_cobro_url && (
-              <img src={data.qr_cobro_url} alt="QR de cobro" className="mx-auto mt-2 h-56 w-56 rounded-lg bg-white p-2" />
-            )}
             <p className="mt-1 text-[11px] text-slate-500">En la paquetería no se cobra: solo escanea.</p>
           </div>
           {handoverOpen && (
@@ -341,10 +381,38 @@ export default function CourierPortalPage() {
               </p>
               {["repartidor_asignado", "recogido", "en_transito_a_paqueteria"].includes(p.estado) &&
                 (p.cobrar_vendedor_bs ?? 0) > 0 && (
-                  <p className="mt-1 font-semibold text-amber-700">
-                    Cobrar al vendedor: Bs {(p.cobrar_vendedor_bs ?? 0).toFixed(2)}
-                    {p.modo_servicio === "inmediato" && ` · al cliente: Bs ${(p.cobrar_cliente_bs ?? 0).toFixed(2)}`}
-                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-2">
+                    <p className="font-semibold text-amber-700">
+                      Cobrar al vendedor: Bs {(p.cobrar_vendedor_bs ?? 0).toFixed(2)}
+                      {p.modo_servicio === "inmediato" && ` · al cliente: Bs ${(p.cobrar_cliente_bs ?? 0).toFixed(2)}`}
+                    </p>
+                    <button
+                      onClick={() =>
+                        payQrMut.mutate({
+                          monto: p.cobrar_vendedor_bs ?? 0,
+                          concepto: p.codigo,
+                          titulo: `Cobro al vendedor · ${p.codigo}`,
+                        })
+                      }
+                      className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white"
+                    >
+                      📱 QR de cobro
+                    </button>
+                    {p.modo_servicio === "inmediato" && (
+                      <button
+                        onClick={() =>
+                          payQrMut.mutate({
+                            monto: p.cobrar_cliente_bs ?? 0,
+                            concepto: p.codigo,
+                            titulo: `Cobro al cliente · ${p.codigo}`,
+                          })
+                        }
+                        className="rounded bg-emerald-600 px-2 py-0.5 text-[11px] font-bold text-white"
+                      >
+                        📱 QR cliente
+                      </button>
+                    )}
+                  </div>
                 )}
               {(p.mapa_recojo || p.mapa_destino) && (
                 <p className="mt-1 flex gap-3">

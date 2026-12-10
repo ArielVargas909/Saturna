@@ -44,6 +44,14 @@ export interface CourierDashboard {
   };
   cobros?: { efectivo_bs: number; qr_bs: number; total_bs: number; cantidad: number };
   qr_cobro_url?: string;
+  saldo?: {
+    comisiones_en_efectivo_bs: number;
+    cobrado_por_qr_para_repartidor_bs: number;
+    liquidado_bs: number;
+    deuda_bs: number;
+    limite_bs: number;
+    bloqueado_por_deuda: boolean;
+  };
   recojos: Array<{
     id: number;
     codigo: string;
@@ -84,6 +92,10 @@ export const courierPortalApi = {
       body: JSON.stringify({ phone, code }),
     }),
   dashboard: () => courierFetch<CourierDashboard>("/courier-portal/dashboard"),
+  paymentQR: (monto: number, concepto: string) =>
+    courierFetch<{ generico: boolean; imagen: string; monto_bs: number; nota?: string }>(
+      `/courier-portal/payment-qr?${new URLSearchParams({ monto: monto.toFixed(2), concepto }).toString()}`,
+    ),
   scanHandover: (token: string, metodoPago: "efectivo" | "qr") =>
     courierFetch<{ ok: boolean; codigo?: string; estado?: string; mensaje?: string; mensaje_repartidor?: string }>(
       "/courier-portal/scan",
