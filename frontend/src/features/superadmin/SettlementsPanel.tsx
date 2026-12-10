@@ -8,7 +8,11 @@ import { superAdminApi } from "./api";
 export default function SettlementsPanel({ prepaid = false }: { prepaid?: boolean }) {
   const qc = useQueryClient();
   const [amounts, setAmounts] = useState<Record<number, string>>({});
-  const q = useQuery({ queryKey: ["courier-balances"], queryFn: superAdminApi.courierBalances, refetchInterval: 20000 });
+  const q = useQuery({
+    queryKey: ["courier-balances"],
+    queryFn: superAdminApi.courierBalances,
+    refetchInterval: 20000,
+  });
   const pay = useMutation({
     mutationFn: ({ id, amount }: { id: number; amount: number }) =>
       superAdminApi.registerSettlement(id, amount, amount > 0 ? "qr" : "transferencia"),
@@ -53,9 +57,13 @@ export default function SettlementsPanel({ prepaid = false }: { prepaid?: boolea
                     {r.nombre} <span className="font-normal text-slate-400">{r.telefono}</span>
                   </td>
                   <td className="py-1.5 pr-2">Bs {r.comisiones_en_efectivo_bs.toFixed(2)}</td>
-                  <td className="py-1.5 pr-2">Bs {r.cobrado_por_qr_para_repartidor_bs.toFixed(2)}</td>
+                  <td className="py-1.5 pr-2">
+                    Bs {r.cobrado_por_qr_para_repartidor_bs.toFixed(2)}
+                  </td>
                   <td className="py-1.5 pr-2">Bs {r.liquidado_bs.toFixed(2)}</td>
-                  <td className={`py-1.5 pr-2 font-bold ${r.bloqueado_por_deuda ? "text-rose-600" : "text-slate-900"}`}>
+                  <td
+                    className={`py-1.5 pr-2 font-bold ${r.bloqueado_por_deuda ? "text-rose-600" : "text-slate-900"}`}
+                  >
                     {r.deuda_bs >= 0
                       ? `Debe Bs ${r.deuda_bs.toFixed(2)}`
                       : `Saturna le debe Bs ${(-r.deuda_bs).toFixed(2)}`}
@@ -65,7 +73,9 @@ export default function SettlementsPanel({ prepaid = false }: { prepaid?: boolea
                     <div className="flex gap-1">
                       <input
                         value={amounts[r.courier_id] ?? ""}
-                        onChange={(e) => setAmounts((s) => ({ ...s, [r.courier_id]: e.target.value }))}
+                        onChange={(e) =>
+                          setAmounts((s) => ({ ...s, [r.courier_id]: e.target.value }))
+                        }
                         placeholder={Math.abs(r.deuda_bs).toFixed(2)}
                         className="w-20 rounded border px-1.5 py-0.5"
                       />
@@ -73,7 +83,8 @@ export default function SettlementsPanel({ prepaid = false }: { prepaid?: boolea
                         disabled={pay.isPending || r.deuda_bs === 0}
                         onClick={() => {
                           const raw = Number(amounts[r.courier_id] || Math.abs(r.deuda_bs));
-                          if (raw > 0) pay.mutate({ id: r.courier_id, amount: r.deuda_bs >= 0 ? raw : -raw });
+                          if (raw > 0)
+                            pay.mutate({ id: r.courier_id, amount: r.deuda_bs >= 0 ? raw : -raw });
                         }}
                         className="rounded bg-brand-900 px-2 py-0.5 font-bold text-white"
                       >

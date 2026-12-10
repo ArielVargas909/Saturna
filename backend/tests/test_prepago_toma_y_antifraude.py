@@ -256,3 +256,8 @@ def test_report_shows_prepaid_income(client, prepago):
     assert res["ingresos_saturna_bs"] >= 50.0
     ov = client.get("/superadmin/overview", headers=sup).json()["summary"]
     assert ov["billing_mode"] == "prepago" and ov["credit_sales_bs"] == 50.0
+    assert res["creditos_regalados"] == 10
+    sc = client.get("/superadmin/seller-credits", headers=sup).json()["vendedores"]
+    row = next(v for v in sc if v["telefono"] == "59174449999")
+    assert (row["regalo"], row["comprados"], row["usados"], row["creditos"]) == (10, 20, 2, 28)
+    assert {m["motivo"] for m in row["movimientos"]} == {"bienvenida", "consumo", "compra"}

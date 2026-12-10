@@ -5,10 +5,22 @@ import { superAdminApi } from "./api";
 
 // Cobro prepago: el vendedor paga un paquete de créditos con el QR de Saturna y manda el comprobante por WhatsApp.
 // Aquí la central lo verifica y carga los créditos (1 crédito = 1 paquete). El vendedor recibe un aviso.
+const MOTIVO: Record<string, string> = {
+  bienvenida: "🎁 regalo",
+  compra: "💳 compra",
+  consumo: "📦 usado en",
+  devolucion: "↩️ devuelto",
+  ajuste: "✏️ ajuste",
+};
+
 export default function SellerCreditsPanel() {
   const qc = useQueryClient();
   const [pick, setPick] = useState<Record<number, string>>({});
-  const q = useQuery({ queryKey: ["seller-credits"], queryFn: superAdminApi.sellerCredits, refetchInterval: 30000 });
+  const q = useQuery({
+    queryKey: ["seller-credits"],
+    queryFn: superAdminApi.sellerCredits,
+    refetchInterval: 30000,
+  });
   const add = useMutation({
     mutationFn: ({ id, creditos, monto }: { id: number; creditos: number; monto: number }) =>
       superAdminApi.addSellerCredits(id, creditos, monto, "Compra verificada por la central"),
@@ -33,8 +45,9 @@ export default function SellerCreditsPanel() {
             <thead className="border-b text-slate-500">
               <tr>
                 <th className="py-1.5 pr-2">Vendedor</th>
-                <th className="py-1.5 pr-2">Créditos</th>
-                <th className="py-1.5 pr-2">Comprado</th>
+                <th className="py-1.5 pr-2">Saldo</th>
+                <th className="py-1.5 pr-2">Regalo / comprados / usados</th>
+                <th className="py-1.5 pr-2">Pagado</th>
                 <th className="py-1.5 pr-2">Cargar compra pagada</th>
               </tr>
             </thead>
@@ -46,8 +59,27 @@ export default function SellerCreditsPanel() {
                   <tr key={r.seller_id} className="border-b border-slate-100">
                     <td className="py-1.5 pr-2">
                       {r.nombre} <span className="text-slate-400">{r.telefono}</span>
+                      {(r.movimientos?.length ?? 0) > 0 && (
+                        <details className="mt-0.5 text-[11px] text-slate-500">
+                          <summary className="cursor-pointer">Movimientos</summary>
+                          {r.movimientos!.map((m, i) => (
+                            <p key={i}>
+                              {m.fecha} · {MOTIVO[m.motivo] ?? m.motivo}{" "}
+                              {m.creditos > 0 ? `+${m.creditos}` : m.creditos}
+                              {m.pedido ? ` · ${m.pedido}` : ""}
+                            </p>
+                          ))}
+                        </details>
+                      )}
                     </td>
-                    <td className={`py-1.5 pr-2 font-bold ${r.creditos <= 2 ? "text-rose-600" : ""}`}>{r.creditos}</td>
+                    <td
+                      className={`py-1.5 pr-2 font-bold ${r.creditos <= 2 ? "text-rose-600" : ""}`}
+                    >
+                      {r.creditos}
+                    </td>
+                    <td className="py-1.5 pr-2">
+                      {r.regalo ?? 0} / {r.comprados ?? 0} / {r.usados ?? 0}
+                    </td>
                     <td className="py-1.5 pr-2">Bs {r.comprado_bs.toFixed(2)}</td>
                     <td className="flex gap-1.5 py-1.5 pr-2">
                       <select
@@ -63,7 +95,14 @@ export default function SellerCreditsPanel() {
                       </select>
                       <button
                         disabled={!pack || add.isPending}
-                        onClick={() => pack && add.mutate({ id: r.seller_id, creditos: pack.creditos, monto: pack.precio_bs })}
+                        onClick={() =>
+                          pack &&
+                          add.mutate({
+                            id: r.seller_id,
+                            creditos: pack.creditos,
+                            monto: pack.precio_bs,
+                          })
+                        }
                         className="rounded bg-brand-900 px-2 py-1 font-bold text-white"
                       >
                         Cargar

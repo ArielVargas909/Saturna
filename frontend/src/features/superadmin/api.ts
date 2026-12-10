@@ -51,7 +51,13 @@ export interface SuperAdminOverview {
     qr_bs: number;
     total_bs: number;
     cantidad: number;
-    ultimos: Array<{ codigo: string; pagador: string; metodo: string; monto_bs: number; fecha: string }>;
+    ultimos: Array<{
+      codigo: string;
+      pagador: string;
+      metodo: string;
+      monto_bs: number;
+      fecha: string;
+    }>;
   };
   transit_alerts: Array<{
     pickup_id: number;
@@ -113,7 +119,11 @@ export interface SuperAdminOverview {
     address: string;
     opening_hours: string;
     active: boolean;
-    prices: Array<{ weight_tier: "1-2kg" | "3-5kg" | "+5kg"; min_price_bs: number; max_price_bs: number }>;
+    prices: Array<{
+      weight_tier: "1-2kg" | "3-5kg" | "+5kg";
+      min_price_bs: number;
+      max_price_bs: number;
+    }>;
   }>;
   commissions: Array<{
     id: number;
@@ -152,6 +162,7 @@ export interface EconomicReport {
     creditos_vendidos_bs?: number;
     creditos_usados?: number;
     creditos_usados_bs?: number;
+    creditos_regalados?: number;
     ingresos_saturna_bs?: number;
     ingresos_saturna_usd_ref?: number;
     comisiones_recojo_bs: number;
@@ -248,7 +259,17 @@ export interface EconomicsResult {
 export interface SellerCredits {
   modo_cobro: "prepago" | "comision";
   paquetes: Array<{ creditos: number; precio_bs: number; por_paquete_bs: number }>;
-  vendedores: Array<{ seller_id: number; nombre: string; telefono: string; creditos: number; comprado_bs: number }>;
+  vendedores: Array<{
+    seller_id: number;
+    nombre: string;
+    telefono: string;
+    creditos: number;
+    comprado_bs: number;
+    regalo?: number;
+    comprados?: number;
+    usados?: number;
+    movimientos?: Array<{ fecha: string; motivo: string; creditos: number; pedido: string }>;
+  }>;
 }
 
 export interface CourierBalance {
@@ -265,7 +286,9 @@ export interface CourierBalance {
 
 export const superAdminApi = {
   courierBalances: () =>
-    superFetch<{ limite_bs: number; repartidores: CourierBalance[] }>("/superadmin/courier-balances"),
+    superFetch<{ limite_bs: number; repartidores: CourierBalance[] }>(
+      "/superadmin/courier-balances",
+    ),
   registerSettlement: (courierId: number, amount_bs: number, method: string, note = "") =>
     superFetch<CourierBalance & { ok: boolean }>(`/superadmin/couriers/${courierId}/settlements`, {
       method: "POST",
@@ -284,12 +307,16 @@ export const superAdminApi = {
       ).toString()}`,
     ),
   login: (email: string, password: string, totp_code: string) =>
-    superFetch<{ access_token: string; admin: { email: string; name: string } }>("/superadmin/auth/login", {
-      method: "POST",
-      body: JSON.stringify({ email, password, totp_code }),
-    }),
+    superFetch<{ access_token: string; admin: { email: string; name: string } }>(
+      "/superadmin/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify({ email, password, totp_code }),
+      },
+    ),
   overview: () => superFetch<SuperAdminOverview>("/superadmin/overview"),
-  report: (period: ReportPeriod) => superFetch<EconomicReport>(`/superadmin/reports?period=${period}`),
+  report: (period: ReportPeriod) =>
+    superFetch<EconomicReport>(`/superadmin/reports?period=${period}`),
   async downloadReport(period: ReportPeriod, fmt: "csv" | "pdf") {
     const token = superToken.get();
     const res = await fetch(`${API_BASE}/superadmin/reports/export?period=${period}&fmt=${fmt}`, {
@@ -333,7 +360,11 @@ export const superAdminApi = {
     address: string;
     opening_hours: string;
     phone: string;
-    prices: Array<{ weight_tier: "1-2kg" | "3-5kg" | "+5kg"; min_price_bs: number; max_price_bs: number }>;
+    prices: Array<{
+      weight_tier: "1-2kg" | "3-5kg" | "+5kg";
+      min_price_bs: number;
+      max_price_bs: number;
+    }>;
   }) =>
     superFetch("/superadmin/partners", {
       method: "POST",

@@ -6,7 +6,12 @@ import { superAdminApi, type EconomicsParams } from "./api";
 const bs = (n: number) =>
   `Bs ${n.toLocaleString("es-BO", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 
-const FIELDS: { key: Exclude<keyof EconomicsParams, "modo_cobro">; label: string; step: number; hint?: string }[] = [
+const FIELDS: {
+  key: Exclude<keyof EconomicsParams, "modo_cobro">;
+  label: string;
+  step: number;
+  hint?: string;
+}[] = [
   { key: "recojos_mes", label: "Recojos por mes", step: 10 },
   {
     key: "paquetes_por_recojo",
@@ -75,7 +80,10 @@ export default function EconomicsPanel() {
             className="input"
             value={params.modo_cobro}
             onChange={(e) =>
-              setParams((cur) => ({ ...cur, modo_cobro: e.target.value as EconomicsParams["modo_cobro"] }))
+              setParams((cur) => ({
+                ...cur,
+                modo_cobro: e.target.value as EconomicsParams["modo_cobro"],
+              }))
             }
           >
             <option value="">Configurado ({q.data?.proyeccion.modo_cobro ?? "…"})</option>
@@ -91,9 +99,15 @@ export default function EconomicsPanel() {
         <>
           <section className="grid gap-3 sm:grid-cols-4">
             {[
-              [`Ingresos (${p.modo_cobro})`, bs(p.mensual.ingreso_servicio_bs + p.mensual.ingreso_suscripciones_bs)],
+              [
+                `Ingresos (${p.modo_cobro})`,
+                bs(p.mensual.ingreso_servicio_bs + p.mensual.ingreso_suscripciones_bs),
+              ],
               ["Impuestos (IVA + IT)", bs(p.mensual.impuestos_bs)],
-              ["Costos (variables + fijos)", bs(p.mensual.costo_variable_bs + p.mensual.costo_fijo_bs)],
+              [
+                "Costos (variables + fijos)",
+                bs(p.mensual.costo_variable_bs + p.mensual.costo_fijo_bs),
+              ],
               ["Utilidad mensual", bs(p.mensual.utilidad_bs)],
             ].map(([label, value], i) => (
               <div
@@ -118,7 +132,10 @@ export default function EconomicsPanel() {
                 {[
                   ["Ingreso de Saturna", p.por_pedido.ingreso_bruto_por_recojo_bs],
                   ["Impuestos (IVA 13 % + IT 3 %)", -p.por_pedido.impuestos_bs],
-                  [`WhatsApp (${p.por_pedido.mensajes_whatsapp} mensajes)`, -p.por_pedido.whatsapp_bs],
+                  [
+                    `WhatsApp (${p.por_pedido.mensajes_whatsapp} mensajes)`,
+                    -p.por_pedido.whatsapp_bs,
+                  ],
                   ["IA (Gemini)", -p.por_pedido.ia_bs],
                   ["Cobranza perdida (efectivo)", -p.por_pedido.cobranza_perdida_bs],
                 ].map(([label, v]) => (
@@ -129,7 +146,9 @@ export default function EconomicsPanel() {
                 ))}
                 <tr className="font-bold">
                   <td className="py-1">Contribución por recojo</td>
-                  <td className="py-1 text-right font-mono">{bs(p.por_pedido.contribucion_por_recojo_bs)}</td>
+                  <td className="py-1 text-right font-mono">
+                    {bs(p.por_pedido.contribucion_por_recojo_bs)}
+                  </td>
                 </tr>
               </tbody>
             </table>
@@ -157,16 +176,22 @@ export default function EconomicsPanel() {
                       {c.modo === "prepago" ? "Prepago por paquete" : "Comisión en efectivo"}
                     </td>
                     <td className="py-1.5 pr-2 text-right">{bs(c.ingreso_bruto_por_recojo_bs)}</td>
-                    <td className="py-1.5 pr-2 text-right font-bold">{bs(c.contribucion_por_recojo_bs)}</td>
-                    <td className="py-1.5 pr-2 text-right">{c.punto_equilibrio_recojos_mes ?? "—"}</td>
-                    <td className="py-1.5 pr-2">{c.riesgo_cobranza ? "Sí (el repartidor debe la comisión)" : "No"}</td>
+                    <td className="py-1.5 pr-2 text-right font-bold">
+                      {bs(c.contribucion_por_recojo_bs)}
+                    </td>
+                    <td className="py-1.5 pr-2 text-right">
+                      {c.punto_equilibrio_recojos_mes ?? "—"}
+                    </td>
+                    <td className="py-1.5 pr-2">
+                      {c.riesgo_cobranza ? "Sí (el repartidor debe la comisión)" : "No"}
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
             <p className="mt-2 text-xs text-slate-500">
-              Desde el 1-oct-2026 WhatsApp cobra también las respuestas del bot (USD 0,0113 c/u tras 1.000 gratis al
-              mes), por eso cada mensaje cuenta.
+              Desde el 1-oct-2026 WhatsApp cobra también las respuestas del bot (USD 0,0113 c/u tras
+              1.000 gratis al mes), por eso cada mensaje cuenta.
             </p>
           </section>
           {m && (
@@ -174,9 +199,9 @@ export default function EconomicsPanel() {
               <h2 className="mb-2 text-base font-bold">Mes real ({m.mes})</h2>
               <p>
                 {m.recojos} recojos y {m.entregas} entregas · créditos usados{" "}
-                {bs(m.ingreso_creditos_consumidos_bs)} (vendidos {bs(m.creditos_vendidos_bs)}) · comisiones{" "}
-                {bs(m.ingreso_comisiones_bs)} · suscripciones {bs(m.ingreso_suscripciones_bs)} · utilidad
-                estimada {bs(m.utilidad_estimada_bs)}
+                {bs(m.ingreso_creditos_consumidos_bs)} (vendidos {bs(m.creditos_vendidos_bs)}) ·
+                comisiones {bs(m.ingreso_comisiones_bs)} · suscripciones{" "}
+                {bs(m.ingreso_suscripciones_bs)} · utilidad estimada {bs(m.utilidad_estimada_bs)}
               </p>
             </section>
           )}

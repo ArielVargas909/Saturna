@@ -6,7 +6,8 @@ import SettlementsPanel from "./SettlementsPanel";
 import EconomicsPanel from "./EconomicsPanel";
 import SellerCreditsPanel from "./SellerCreditsPanel";
 
-type TabKey = "reports" | "viability" | "orders" | "couriers" | "partners" | "qrevents" | "incidents";
+type TabKey =
+  "reports" | "viability" | "orders" | "couriers" | "partners" | "qrevents" | "incidents";
 
 export default function SuperAdminPage() {
   const qc = useQueryClient();
@@ -59,20 +60,30 @@ export default function SuperAdminPage() {
   };
 
   const assignPickupMut = useMutation({
-    mutationFn: ({ id, courierId }: { id: number; courierId: number }) => superAdminApi.assignPickup(id, courierId),
+    mutationFn: ({ id, courierId }: { id: number; courierId: number }) =>
+      superAdminApi.assignPickup(id, courierId),
     onSuccess: refreshAll,
   });
   const assignDeliveryMut = useMutation({
-    mutationFn: ({ id, courierId }: { id: number; courierId: number }) => superAdminApi.assignDelivery(id, courierId),
+    mutationFn: ({ id, courierId }: { id: number; courierId: number }) =>
+      superAdminApi.assignDelivery(id, courierId),
     onSuccess: refreshAll,
   });
   const courierMut = useMutation({
-    mutationFn: ({ id, status, unblock }: { id: number; status: "activo" | "suspendido"; unblock?: boolean }) =>
-      superAdminApi.updateCourier(id, { status, unblock }),
+    mutationFn: ({
+      id,
+      status,
+      unblock,
+    }: {
+      id: number;
+      status: "activo" | "suspendido";
+      unblock?: boolean;
+    }) => superAdminApi.updateCourier(id, { status, unblock }),
     onSuccess: refreshAll,
   });
   const togglePartnerMut = useMutation({
-    mutationFn: ({ id, active }: { id: number; active: boolean }) => superAdminApi.togglePartner(id, active),
+    mutationFn: ({ id, active }: { id: number; active: boolean }) =>
+      superAdminApi.togglePartner(id, active),
     onSuccess: refreshAll,
   });
   const createPartnerMut = useMutation({
@@ -86,7 +97,13 @@ export default function SuperAdminPage() {
         ],
       }),
     onSuccess: () => {
-      setPartnerForm({ name: "", zone: "Centro", address: "", opening_hours: "Lun-Sáb 09:00 a 19:00", phone: "" });
+      setPartnerForm({
+        name: "",
+        zone: "Centro",
+        address: "",
+        opening_hours: "Lun-Sáb 09:00 a 19:00",
+        phone: "",
+      });
       refreshAll();
     },
   });
@@ -106,10 +123,13 @@ export default function SuperAdminPage() {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-950 p-4">
         <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
-          <p className="text-xs font-bold uppercase tracking-wider text-cyan-600">Acceso Exclusivo Plataforma</p>
+          <p className="text-xs font-bold uppercase tracking-wider text-cyan-600">
+            Acceso Exclusivo Plataforma
+          </p>
           <h1 className="mt-1 text-2xl font-black text-slate-900">Super Usuario Saturna (2FA)</h1>
           <p className="mt-1 text-xs text-slate-500">
-            Login separado con verificación de dos factores (TOTP) para informes económicos, comisiones y administración global.
+            Login separado con verificación de dos factores (TOTP) para informes económicos,
+            comisiones y administración global.
           </p>
           <form
             className="mt-5 space-y-3"
@@ -190,8 +210,12 @@ export default function SuperAdminPage() {
       <div className="mx-auto max-w-6xl space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-xs font-bold uppercase tracking-wider text-cyan-700">Panel Super Usuario · RBAC Global</p>
-            <h1 className="text-2xl font-black text-slate-900">Saturna — Control Económico y Logístico</h1>
+            <p className="text-xs font-bold uppercase tracking-wider text-cyan-700">
+              Panel Super Usuario · RBAC Global
+            </p>
+            <h1 className="text-2xl font-black text-slate-900">
+              Saturna — Control Económico y Logístico
+            </h1>
           </div>
           <div className="flex flex-wrap gap-2">
             <button
@@ -235,7 +259,8 @@ export default function SuperAdminPage() {
 
         {data.transit_alerts.length > 0 && (
           <div className="rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900">
-            <strong>Alerta ({data.transit_alerts.length}):</strong> pedidos en tránsito a paquetería sin QR de ingreso escaneado:{" "}
+            <strong>Alerta ({data.transit_alerts.length}):</strong> pedidos en tránsito a paquetería
+            sin QR de ingreso escaneado:{" "}
             {data.transit_alerts.map((a) => `${a.code} (${a.destination})`).join(", ")}
           </div>
         )}
@@ -246,7 +271,10 @@ export default function SuperAdminPage() {
               <>
                 <p className="text-xs text-slate-500">Ingresos Saturna (créditos + entregas)</p>
                 <p className="mt-1 text-2xl font-black text-emerald-700">
-                  Bs {((data.summary.credit_sales_bs ?? 0) + data.summary.total_commission_bs).toFixed(2)}
+                  Bs{" "}
+                  {((data.summary.credit_sales_bs ?? 0) + data.summary.total_commission_bs).toFixed(
+                    2,
+                  )}
                 </p>
                 <p className="text-[11px] text-slate-400">
                   Créditos Bs {(data.summary.credit_sales_bs ?? 0).toFixed(2)} · Comisión entrega Bs{" "}
@@ -256,7 +284,9 @@ export default function SuperAdminPage() {
             ) : (
               <>
                 <p className="text-xs text-slate-500">Comisiones acumuladas</p>
-                <p className="mt-1 text-2xl font-black text-emerald-700">Bs {data.summary.total_commission_bs.toFixed(2)}</p>
+                <p className="mt-1 text-2xl font-black text-emerald-700">
+                  Bs {data.summary.total_commission_bs.toFixed(2)}
+                </p>
               </>
             )}
           </div>
@@ -282,12 +312,14 @@ export default function SuperAdminPage() {
 
         {data.cobros && (
           <div className="rounded-2xl border border-slate-200 bg-white p-4 text-sm">
-            <p className="text-xs text-slate-500">Cobrado por repartidores (vendedores y clientes)</p>
+            <p className="text-xs text-slate-500">
+              Cobrado por repartidores (vendedores y clientes)
+            </p>
             <p className="mt-1 text-xl font-black text-slate-900">
               Bs {data.cobros.total_bs.toFixed(2)}{" "}
               <span className="text-sm font-semibold text-slate-500">
-                · 💵 efectivo Bs {data.cobros.efectivo_bs.toFixed(2)} · 📱 QR Bs {data.cobros.qr_bs.toFixed(2)} ·{" "}
-                {data.cobros.cantidad} cobros
+                · 💵 efectivo Bs {data.cobros.efectivo_bs.toFixed(2)} · 📱 QR Bs{" "}
+                {data.cobros.qr_bs.toFixed(2)} · {data.cobros.cantidad} cobros
               </span>
             </p>
             {data.cobros.ultimos.length > 0 && (
@@ -368,20 +400,31 @@ export default function SuperAdminPage() {
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
                     {report.resumen.modo_cobro === "prepago" ? (
                       <>
-                        <p className="text-xs text-slate-500">Ingresos Saturna ({report.periodo})</p>
+                        <p className="text-xs text-slate-500">
+                          Ingresos Saturna ({report.periodo})
+                        </p>
                         <p className="text-xl font-black text-emerald-700">
                           Bs {(report.resumen.ingresos_saturna_bs ?? 0).toFixed(2)}
                         </p>
                         <p className="text-[11px] text-slate-400">
-                          Créditos vendidos Bs {(report.resumen.creditos_vendidos_bs ?? 0).toFixed(2)} · Comisión entrega Bs{" "}
-                          {report.resumen.comisiones_entrega_bs.toFixed(2)} · {report.resumen.creditos_usados ?? 0} paquetes
-                          enviados
+                          Créditos vendidos Bs{" "}
+                          {(report.resumen.creditos_vendidos_bs ?? 0).toFixed(2)} + comisión entrega
+                          Bs {report.resumen.comisiones_entrega_bs.toFixed(2)}
+                          {report.resumen.comisiones_recojo_bs > 0 &&
+                            ` + comisión recojo Bs ${report.resumen.comisiones_recojo_bs.toFixed(2)} (pedidos del modelo anterior)`}
+                        </p>
+                        <p className="text-[11px] text-slate-400">
+                          {report.resumen.creditos_usados ?? 0} créditos usados ·{" "}
+                          {report.resumen.creditos_regalados ?? 0} de regalo entregados (no son
+                          ingreso)
                         </p>
                       </>
                     ) : (
                       <>
                         <p className="text-xs text-slate-500">Comisiones ({report.periodo})</p>
-                        <p className="text-xl font-black text-emerald-700">Bs {report.resumen.comisiones_total_bs.toFixed(2)}</p>
+                        <p className="text-xl font-black text-emerald-700">
+                          Bs {report.resumen.comisiones_total_bs.toFixed(2)}
+                        </p>
                         <p className="text-[11px] text-slate-400">
                           Recojo Bs {report.resumen.comisiones_recojo_bs.toFixed(2)} · Entrega Bs{" "}
                           {report.resumen.comisiones_entrega_bs.toFixed(2)}
@@ -391,17 +434,23 @@ export default function SuperAdminPage() {
                   </div>
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
                     <p className="text-xs text-slate-500">Volumen pedidos</p>
-                    <p className="text-xl font-black text-slate-900">{report.resumen.volumen_total_pedidos}</p>
+                    <p className="text-xl font-black text-slate-900">
+                      {report.resumen.volumen_total_pedidos}
+                    </p>
                     <p className="text-[11px] text-slate-400">
                       Ticket prom.: Bs {report.resumen.ticket_promedio_bs.toFixed(2)}
                     </p>
                   </div>
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
                     <p className="text-xs text-slate-500">Facturación bruta</p>
-                    <p className="text-xl font-black text-slate-900">Bs {report.resumen.facturacion_bruta_bs.toFixed(2)}</p>
+                    <p className="text-xl font-black text-slate-900">
+                      Bs {report.resumen.facturacion_bruta_bs.toFixed(2)}
+                    </p>
                   </div>
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <p className="text-xs text-slate-500">Ref. interna USD ({report.resumen.tipo_cambio_interno_ref})</p>
+                    <p className="text-xs text-slate-500">
+                      Ref. interna USD ({report.resumen.tipo_cambio_interno_ref})
+                    </p>
                     <p className="text-xl font-black text-slate-700">
                       USD{" "}
                       {(report.resumen.modo_cobro === "prepago"
@@ -414,7 +463,9 @@ export default function SuperAdminPage() {
 
                 <div className="grid gap-4 lg:grid-cols-2">
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <h3 className="mb-2 text-sm font-bold text-slate-900">Facturación por paquetería aliada</h3>
+                    <h3 className="mb-2 text-sm font-bold text-slate-900">
+                      Facturación por paquetería aliada
+                    </h3>
                     {report.por_paqueteria_aliada.length === 0 ? (
                       <p className="text-xs text-slate-500">Sin movimientos en este periodo.</p>
                     ) : (
@@ -433,7 +484,9 @@ export default function SuperAdminPage() {
                               <td className="py-1.5 font-medium">{p.paqueteria}</td>
                               <td className="py-1.5">{p.pedidos}</td>
                               <td className="py-1.5">Bs {p.volumen_total_bs.toFixed(2)}</td>
-                              <td className="py-1.5 font-bold text-emerald-700">Bs {p.comision_plataforma_bs.toFixed(2)}</td>
+                              <td className="py-1.5 font-bold text-emerald-700">
+                                Bs {p.comision_plataforma_bs.toFixed(2)}
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -442,7 +495,9 @@ export default function SuperAdminPage() {
                   </div>
 
                   <div className="rounded-2xl border border-slate-200 bg-white p-4">
-                    <h3 className="mb-2 text-sm font-bold text-slate-900">Margen por zona (La Paz)</h3>
+                    <h3 className="mb-2 text-sm font-bold text-slate-900">
+                      Margen por zona (La Paz)
+                    </h3>
                     {report.por_zona.length === 0 ? (
                       <p className="text-xs text-slate-500">Sin datos por zona en este periodo.</p>
                     ) : (
@@ -461,7 +516,9 @@ export default function SuperAdminPage() {
                               <td className="py-1.5 font-medium">{z.zona}</td>
                               <td className="py-1.5">{z.pedidos}</td>
                               <td className="py-1.5">Bs {z.volumen_bs.toFixed(2)}</td>
-                              <td className="py-1.5 font-bold text-cyan-700">{z.margen_pct.toFixed(1)}%</td>
+                              <td className="py-1.5 font-bold text-cyan-700">
+                                {z.margen_pct.toFixed(1)}%
+                              </td>
                             </tr>
                           ))}
                         </tbody>
@@ -503,7 +560,8 @@ export default function SuperAdminPage() {
                           </td>
                           <td className="py-2 pr-2">{d.status}</td>
                           <td className="py-2 pr-2">
-                            Bs {d.total_bs.toFixed(2)} (Com Bs {d.platform_commission_bs.toFixed(2)})
+                            Bs {d.total_bs.toFixed(2)} (Com Bs {d.platform_commission_bs.toFixed(2)}
+                            )
                           </td>
                           <td className="py-2">
                             {d.courier_name ? (
@@ -512,7 +570,9 @@ export default function SuperAdminPage() {
                               <div className="flex gap-1">
                                 <select
                                   value={chosen}
-                                  onChange={(e) => setAssignSel((s) => ({ ...s, [k]: Number(e.target.value) }))}
+                                  onChange={(e) =>
+                                    setAssignSel((s) => ({ ...s, [k]: Number(e.target.value) }))
+                                  }
                                   className="rounded border px-1.5 py-1"
                                 >
                                   {eligible.map((c) => (
@@ -522,7 +582,9 @@ export default function SuperAdminPage() {
                                   ))}
                                 </select>
                                 <button
-                                  onClick={() => assignDeliveryMut.mutate({ id: d.id, courierId: chosen })}
+                                  onClick={() =>
+                                    assignDeliveryMut.mutate({ id: d.id, courierId: chosen })
+                                  }
                                   className="rounded bg-cyan-500 px-2 py-1 font-bold text-brand-900"
                                 >
                                   Asignar
@@ -561,13 +623,15 @@ export default function SuperAdminPage() {
                         <tr key={p.id}>
                           <td className="py-2 pr-2 font-mono font-bold">{p.code}</td>
                           <td className="py-2 pr-2">
-                            {p.seller_name} → {p.buyer_name || "—"} ({p.declared_content || "sin detalle"})
+                            {p.seller_name} → {p.buyer_name || "—"} (
+                            {p.declared_content || "sin detalle"})
                           </td>
                           <td className="py-2 pr-2">
                             {p.status} · {p.intake_qr_validated ? "QR ingreso OK" : "Sin escanear"}
                           </td>
                           <td className="py-2 pr-2">
-                            Bs {p.total_bs.toFixed(2)} (Com Bs {p.platform_commission_bs.toFixed(2)})
+                            Bs {p.total_bs.toFixed(2)} (Com Bs {p.platform_commission_bs.toFixed(2)}
+                            )
                           </td>
                           <td className="py-2">
                             {p.courier_name ? (
@@ -576,7 +640,9 @@ export default function SuperAdminPage() {
                               <div className="flex gap-1">
                                 <select
                                   value={chosen}
-                                  onChange={(e) => setAssignSel((s) => ({ ...s, [k]: Number(e.target.value) }))}
+                                  onChange={(e) =>
+                                    setAssignSel((s) => ({ ...s, [k]: Number(e.target.value) }))
+                                  }
                                   className="rounded border px-1.5 py-1"
                                 >
                                   {eligible.map((c) => (
@@ -586,7 +652,9 @@ export default function SuperAdminPage() {
                                   ))}
                                 </select>
                                 <button
-                                  onClick={() => assignPickupMut.mutate({ id: p.id, courierId: chosen })}
+                                  onClick={() =>
+                                    assignPickupMut.mutate({ id: p.id, courierId: chosen })
+                                  }
                                   className="rounded bg-cyan-500 px-2 py-1 font-bold text-brand-900"
                                 >
                                   Asignar
@@ -627,7 +695,11 @@ export default function SuperAdminPage() {
                       Cerrar ×
                     </button>
                   </div>
-                  <img src={previewDoc.src} alt={previewDoc.title} className="max-h-[75vh] w-auto rounded-xl" />
+                  <img
+                    src={previewDoc.src}
+                    alt={previewDoc.title}
+                    className="max-h-[75vh] w-auto rounded-xl"
+                  />
                 </div>
               </div>
             )}
@@ -639,13 +711,16 @@ export default function SuperAdminPage() {
                       {c.name} · {c.status} · ★ {c.avg_rating.toFixed(1)} ({c.rating_count})
                     </p>
                     <p className="text-slate-500">
-                      Tel: {c.phone} · {c.vehicle_type} · Zonas: {c.zones.join(", ")} · Docs: {c.documents.length}
+                      Tel: {c.phone} · {c.vehicle_type} · Zonas: {c.zones.join(", ")} · Docs:{" "}
+                      {c.documents.length}
                     </p>
                   </div>
                   <div className="flex gap-2">
                     {c.status !== "activo" && (
                       <button
-                        onClick={() => courierMut.mutate({ id: c.id, status: "activo", unblock: true })}
+                        onClick={() =>
+                          courierMut.mutate({ id: c.id, status: "activo", unblock: true })
+                        }
                         className="rounded-lg bg-emerald-600 px-3 py-1 font-bold text-white"
                       >
                         Aprobar
@@ -669,7 +744,10 @@ export default function SuperAdminPage() {
                           key={doc.id}
                           type="button"
                           onClick={() =>
-                            setPreviewDoc({ title: `${c.name} — ${doc.doc_type.replace("_", " ").toUpperCase()}`, src: doc.media_ref })
+                            setPreviewDoc({
+                              title: `${c.name} — ${doc.doc_type.replace("_", " ").toUpperCase()}`,
+                              src: doc.media_ref,
+                            })
                           }
                           className="group flex flex-col items-center rounded-lg border border-slate-200 bg-slate-50 p-1 hover:border-cyan-500"
                         >
@@ -683,8 +761,12 @@ export default function SuperAdminPage() {
                           </span>
                         </button>
                       ) : (
-                        <span key={doc.id} className="rounded bg-slate-100 px-2 py-1 text-[11px] text-slate-600">
-                          {doc.doc_type.replace("_", " ").toUpperCase()}: {doc.media_ref.slice(0, 28)}
+                        <span
+                          key={doc.id}
+                          className="rounded bg-slate-100 px-2 py-1 text-[11px] text-slate-600"
+                        >
+                          {doc.doc_type.replace("_", " ").toUpperCase()}:{" "}
+                          {doc.media_ref.slice(0, 28)}
                         </span>
                       ),
                     )}
@@ -698,9 +780,14 @@ export default function SuperAdminPage() {
         {tab === "partners" && (
           <div className="grid gap-4 lg:grid-cols-[1fr_20rem]">
             <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4">
-              <h2 className="text-base font-bold">Directorio de paqueterías aliadas ({data.partners.length})</h2>
+              <h2 className="text-base font-bold">
+                Directorio de paqueterías aliadas ({data.partners.length})
+              </h2>
               {data.partners.map((p) => (
-                <div key={p.id} className="flex items-center justify-between rounded-xl border p-3 text-xs">
+                <div
+                  key={p.id}
+                  className="flex items-center justify-between rounded-xl border p-3 text-xs"
+                >
                   <div>
                     <p className="font-bold">
                       {p.name} ({p.zone})
@@ -743,7 +830,10 @@ export default function SuperAdminPage() {
                     className="w-full rounded-lg border px-2.5 py-1.5 text-sm"
                   />
                 </Field>
-                <button type="submit" className="w-full rounded-xl bg-brand-900 py-2 text-sm font-bold text-white">
+                <button
+                  type="submit"
+                  className="w-full rounded-xl bg-brand-900 py-2 text-sm font-bold text-white"
+                >
                   Registrar aliada
                 </button>
               </form>
@@ -753,7 +843,9 @@ export default function SuperAdminPage() {
 
         {tab === "qrevents" && (
           <section className="rounded-2xl border border-slate-200 bg-white p-4">
-            <h2 className="mb-3 text-base font-bold">Bitácora de escaneos `qr_events` ({data.qr_events.length})</h2>
+            <h2 className="mb-3 text-base font-bold">
+              Bitácora de escaneos `qr_events` ({data.qr_events.length})
+            </h2>
             <table className="w-full text-left text-xs">
               <thead className="border-b text-slate-500">
                 <tr>
@@ -770,7 +862,9 @@ export default function SuperAdminPage() {
                     <td className="py-1.5">
                       {q.scanned_by_role} {q.scanned_by_phone}
                     </td>
-                    <td className={`py-1.5 font-bold ${q.result === "valido" ? "text-emerald-700" : "text-rose-600"}`}>
+                    <td
+                      className={`py-1.5 font-bold ${q.result === "valido" ? "text-emerald-700" : "text-rose-600"}`}
+                    >
                       {q.result}
                     </td>
                     <td className="py-1.5">{q.reason}</td>
@@ -785,7 +879,10 @@ export default function SuperAdminPage() {
           <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-4">
             <h2 className="text-base font-bold">Incidentes ({data.incidents.length})</h2>
             {data.incidents.map((inc) => (
-              <div key={inc.id} className="flex items-center justify-between rounded-xl border p-3 text-xs">
+              <div
+                key={inc.id}
+                className="flex items-center justify-between rounded-xl border p-3 text-xs"
+              >
                 <div>
                   <p className="font-bold">
                     {inc.incident_type} ({inc.status})

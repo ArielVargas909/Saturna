@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
+from app.core.timeutil import to_local
 from app.modules.logistics.models import Seller, SellerCreditEntry
 from app.modules.notifications import whatsapp
 
@@ -155,7 +156,37 @@ def all_balances(db: Session) -> list[dict]:
         .group_by(Seller.id, Seller.name, Seller.phone)
         .order_by(Seller.name)
     ).all()
+    entries = db.scalars(select(SellerCreditEntry).order_by(SellerCreditEntry.id.desc())).all()
+    by_seller: dict[int, list[SellerCreditEntry]] = {}
+    for e in entries:
+        by_seller.setdefault(e.seller_id, []).append(e)
+
+    def _detail(sid: int) -> dict:
+        es = by_seller.get(sid, [])
+        used = sum(-e.delta for e in es if e.reason == "consumo") - sum(e.delta for e in es if e.reason == "devolucion")
+        return {
+            "regalo": sum(e.delta for e in es if e.reason == "bienvenida"),
+            "comprados": sum(e.delta for e in es if e.reason == "compra"),
+            "usados": used,
+            "movimientos": [
+                {
+                    "fecha": to_local(e.created_at).strftime("%d/%m %H:%M"),
+                    "motivo": e.reason,
+                    "creditos": e.delta,
+                    "pedido": e.order_code,
+                }
+                for e in es[:8]
+            ],
+        }
+
     return [
-        {"seller_id": sid, "nombre": name, "telefono": phone, "creditos": int(bal or 0), "comprado_bs": float(paid or 0)}
+        {
+            "seller_id": sid,
+            "nombre": name,
+            "telefono": phone,
+            "creditos": int(bal or 0),
+            "comprado_bs": float(paid or 0),
+            **_detail(sid),
+        }
         for sid, name, phone, bal, paid in rows
     ]

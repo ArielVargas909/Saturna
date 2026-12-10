@@ -63,6 +63,7 @@ def build_economic_report(db: Session, period: str = "diario") -> dict:
         int(e.delta) for e in credit_rows if e.reason == "devolucion"
     )
     credits_used_bs = round(credits_used * float(get_settings().credit_price_bs), 2)
+    credits_gift = sum(int(e.delta) for e in credit_rows if e.reason == "bienvenida")
     billing_mode = "prepago" if credits_mod.prepaid_mode() else "comision"
     income_bs = round(comm_total_bs + (credits_sold_bs if billing_mode == "prepago" else 0.0), 2)
 
@@ -137,6 +138,7 @@ def build_economic_report(db: Session, period: str = "diario") -> dict:
             "creditos_vendidos_bs": credits_sold_bs,
             "creditos_usados": credits_used,
             "creditos_usados_bs": credits_used_bs,
+            "creditos_regalados": credits_gift,
             "ingresos_saturna_bs": income_bs,
             "ingresos_saturna_usd_ref": round(income_bs / rate, 2),
             "comisiones_recojo_bs": round(comm_pickup_bs, 2),
