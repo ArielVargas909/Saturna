@@ -15,6 +15,14 @@ export default function PackageDetailPage() {
   const [qr, setQr] = useState<QRIssued | null>(null);
   const [deliveryOpen, setDeliveryOpen] = useState(false);
   const refresh = () => qc.invalidateQueries();
+  const [shelf, setShelf] = useState<string | null>(null);
+  const saveShelf = useMutation({
+    mutationFn: (value: string) => api.patch<PkgDetail>(`/packages/${id}`, { shelf_location: value }),
+    onSuccess: () => {
+      setShelf(null);
+      refresh();
+    },
+  });
   const preview = useQuery({
     queryKey: ["delivery-preview", id],
     queryFn: () => api.get<DeliveryPreview>(`/packages/${id}/deliver-preview`),
@@ -87,8 +95,39 @@ export default function PackageDetailPage() {
             <dd className="font-medium">{p.sender || "—"}</dd>
           </div>
           <div>
-            <dt className="text-slate-500">Estante</dt>
-            <dd className="font-medium">{p.shelf_location || "—"}</dd>
+            <dt className="text-slate-500">Estante (opcional)</dt>
+            {shelf === null ? (
+              <dd className="font-medium">
+                {p.shelf_location || "—"}{" "}
+                {open && (
+                  <button onClick={() => setShelf(p.shelf_location || "")} className="ml-1 text-xs text-cyan-600 underline">
+                    {p.shelf_location ? "Cambiar" : "Asignar"}
+                  </button>
+                )}
+              </dd>
+            ) : (
+              <dd className="flex gap-1.5">
+                <input
+                  autoFocus
+                  value={shelf}
+                  maxLength={40}
+                  onChange={(e) => setShelf(e.target.value)}
+                  placeholder="Ej. A-03"
+                  className="w-24 rounded-lg border px-2 py-1 text-sm"
+                />
+                <button
+                  onClick={() => saveShelf.mutate(shelf.trim())}
+                  disabled={saveShelf.isPending}
+                  className="rounded-lg bg-brand-900 px-2.5 py-1 text-xs font-bold text-white"
+                >
+                  Guardar
+                </button>
+                <button onClick={() => setShelf(null)} className="text-xs text-slate-500 underline">
+                  Cancelar
+                </button>
+              </dd>
+            )}
+            {saveShelf.error && <ErrorNote error={saveShelf.error} />}
           </div>
           <div>
             <dt className="text-slate-500">Llegó</dt>

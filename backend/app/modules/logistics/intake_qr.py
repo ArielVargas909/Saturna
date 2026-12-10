@@ -209,7 +209,7 @@ def _reject(db: Session, row, pickup_id, actor_phone: str, qr_type: str, reason:
     raise HTTPException(status, msg)
 
 
-def courier_scan(db: Session, courier, raw_token: str) -> dict:
+def courier_scan(db: Session, courier, raw_token: str, payment_method: str = "") -> dict:
     """El repartidor escanea el QR del vendedor (recojo), de la paquetería (ingreso) o del cliente (entrega)."""
     from app.modules.logistics import service as log_svc
 
@@ -276,6 +276,9 @@ def courier_scan(db: Session, courier, raw_token: str) -> dict:
         res["mensaje_repartidor"] = f"¡Listo! Ingreso registrado en {tenant.name}. Ya avisamos al vendedor y a cada comprador."
         return res
 
+    method = (payment_method or "").strip().lower()
+    if method not in log_svc.PAYMENT_METHODS:
+        raise HTTPException(422, "Indica cómo te pagaron: efectivo o QR.")
     pickup = db.scalar(select(Pickup).options(selectinload(Pickup.request)).where(Pickup.id == row.pickup_id))
     if pickup is None or pickup.courier_id != courier.id:
         _reject(db, row, row.pickup_id, courier.phone, qr_type, "Repartidor no asignado", 403,
@@ -302,8 +305,8 @@ def courier_scan(db: Session, courier, raw_token: str) -> dict:
     )
     db.commit()
     if qr_type == "recojo":
-        return log_svc.mark_picked_up(db, pickup, courier)
-    return log_svc.mark_delivered_to_buyer(db, pickup, courier)
+        return log_svc.mark_picked_up(db, pickup, courier, method)
+    return log_svc.mark_delivered_to_buyer(db, pickup, courier, method)
 
 
 def _complete_intake(db: Session, pickup: Pickup, tenant: Tenant, user_id: int | None, actor_role: str, actor_phone: str) -> dict:

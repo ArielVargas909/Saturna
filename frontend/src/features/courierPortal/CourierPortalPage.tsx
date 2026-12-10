@@ -20,6 +20,8 @@ export default function CourierPortalPage() {
   const [handoverOpen, setHandoverOpen] = useState(false);
   const [handoverInput, setHandoverInput] = useState("");
   const [handoverMsg, setHandoverMsg] = useState("");
+  const [payMethod, setPayMethod] = useState<"efectivo" | "qr">("efectivo");
+  const [showPayQr, setShowPayQr] = useState(false);
 
   const reqMut = useMutation({
     mutationFn: () => courierPortalApi.requestCode(phone),
@@ -56,7 +58,7 @@ export default function CourierPortalPage() {
   // Un solo escáner para los QR de traspaso: el del vendedor (recojo), el que genera la paquetería (ingreso)
   // y el del cliente (envío inmediato). Hasta que se escanea, el paso no queda registrado.
   const handoverMut = useMutation({
-    mutationFn: (val: string) => courierPortalApi.scanHandover(val.trim()),
+    mutationFn: (val: string) => courierPortalApi.scanHandover(val.trim(), payMethod),
     onSuccess: (res) => {
       setHandoverMsg(res.mensaje_repartidor ?? res.mensaje ?? "QR validado");
       setHandoverInput("");
@@ -169,6 +171,12 @@ export default function CourierPortalPage() {
             Recojos: Bs {data.ganancias.recojos_completados_bs.toFixed(2)} · Entregas: Bs{" "}
             {data.ganancias.entregas_completadas_bs.toFixed(2)}
           </p>
+          {data.cobros && (
+            <p className="mt-2 border-t border-white/20 pt-2 text-[11px] text-slate-200">
+              Cobrado a clientes: Bs {data.cobros.total_bs.toFixed(2)} (💵 efectivo Bs {data.cobros.efectivo_bs.toFixed(2)}{" "}
+              por rendir · 📱 QR Bs {data.cobros.qr_bs.toFixed(2)})
+            </p>
+          )}
         </div>
 
         <ErrorNote error={qrMut.error} />
@@ -179,6 +187,36 @@ export default function CourierPortalPage() {
             Al recoger: QR que te muestra el vendedor. En la paquetería: QR que genera el encargado. En envío
             inmediato: QR del cliente.
           </p>
+          <div className="mt-3 rounded-xl bg-slate-50 p-2.5 text-xs">
+            <p className="font-semibold text-slate-700">¿Cómo te pagaron? (al recoger o entregar)</p>
+            <div className="mt-1.5 flex gap-2">
+              {(["efectivo", "qr"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => setPayMethod(m)}
+                  className={`rounded-lg px-3 py-1.5 font-bold ${
+                    payMethod === m ? "bg-brand-900 text-white" : "border border-slate-200 bg-white text-slate-700"
+                  }`}
+                >
+                  {m === "efectivo" ? "💵 Efectivo" : "📱 QR"}
+                </button>
+              ))}
+              {data.qr_cobro_url && (
+                <button
+                  type="button"
+                  onClick={() => setShowPayQr((v) => !v)}
+                  className="ml-auto text-cyan-700 underline"
+                >
+                  {showPayQr ? "Ocultar QR de cobro" : "Mostrar QR de cobro"}
+                </button>
+              )}
+            </div>
+            {showPayQr && data.qr_cobro_url && (
+              <img src={data.qr_cobro_url} alt="QR de cobro" className="mx-auto mt-2 h-56 w-56 rounded-lg bg-white p-2" />
+            )}
+            <p className="mt-1 text-[11px] text-slate-500">En la paquetería no se cobra: solo escanea.</p>
+          </div>
           {handoverOpen && (
             <div className="mt-3 overflow-hidden rounded-xl border bg-black">
               <Scanner
@@ -301,6 +339,13 @@ export default function CourierPortalPage() {
               <p className="text-slate-600">
                 Vendedor: {p.contacto_nombre} · {p.contacto_telefono}
               </p>
+              {["repartidor_asignado", "recogido", "en_transito_a_paqueteria"].includes(p.estado) &&
+                (p.cobrar_vendedor_bs ?? 0) > 0 && (
+                  <p className="mt-1 font-semibold text-amber-700">
+                    Cobrar al vendedor: Bs {(p.cobrar_vendedor_bs ?? 0).toFixed(2)}
+                    {p.modo_servicio === "inmediato" && ` · al cliente: Bs ${(p.cobrar_cliente_bs ?? 0).toFixed(2)}`}
+                  </p>
+                )}
               {(p.mapa_recojo || p.mapa_destino) && (
                 <p className="mt-1 flex gap-3">
                   {p.mapa_recojo && (

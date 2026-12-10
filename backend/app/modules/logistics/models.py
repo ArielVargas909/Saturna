@@ -343,3 +343,20 @@ class LogisticsIncident(Base):
     reported_by_phone: Mapped[str] = mapped_column(String(20), default="")
     status: Mapped[str] = mapped_column(String(20), default="abierto", index=True)  # abierto | resuelto
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
+
+
+class OrderPayment(Base):
+    """Cobro registrado por el repartidor al escanear el QR: el vendedor paga el recojo y, en envío inmediato,
+    el cliente paga la entrega. Método: efectivo o qr (QR de cobro de la plataforma)."""
+
+    __tablename__ = "order_payments"
+    __table_args__ = (UniqueConstraint("pickup_id", "payer", name="uq_order_payments_pickup_payer"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    pickup_id: Mapped[int] = mapped_column(ForeignKey("pickups.id"), index=True)
+    order_code: Mapped[str] = mapped_column(String(20), default="")
+    payer: Mapped[str] = mapped_column(String(16))  # vendedor | cliente
+    payer_phone: Mapped[str] = mapped_column(String(20), default="")
+    method: Mapped[str] = mapped_column(String(16))  # efectivo | qr
+    amount_bs: Mapped[Decimal] = mapped_column(MONEY)
+    courier_id: Mapped[int | None] = mapped_column(ForeignKey("couriers.id"), nullable=True, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)

@@ -44,6 +44,13 @@ export interface SuperAdminOverview {
     transit_alerts: number;
     total_commission_bs: number;
   };
+  cobros?: {
+    efectivo_bs: number;
+    qr_bs: number;
+    total_bs: number;
+    cantidad: number;
+    ultimos: Array<{ codigo: string; pagador: string; metodo: string; monto_bs: number; fecha: string }>;
+  };
   transit_alerts: Array<{
     pickup_id: number;
     code: string;

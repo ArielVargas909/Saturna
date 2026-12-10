@@ -321,7 +321,7 @@ def test_handover_qrs_seller_shows_center_generates_courier_scans(client, monkey
         assert "escane" in reply["reply"].lower()
 
     courier_h = _courier_headers(client, "59177770009")
-    picked = client.post("/courier-portal/scan", headers=courier_h, json={"token": seller_token})
+    picked = client.post("/courier-portal/scan", headers=courier_h, json={"token": seller_token, "metodo_pago": "efectivo"})
     assert picked.status_code == 200, picked.text
     assert picked.json()["estado"] == "recogido"
 

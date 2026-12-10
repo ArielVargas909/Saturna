@@ -39,7 +39,7 @@ Registrar paquete → código único → aviso por WhatsApp → (consultas al ag
 | Panel y análisis | ✅ | Indicadores, inventario por estado, gráfica diaria/semanal/mensual/anual según plan, export CSV (Premium) |
 | Control de planes | ✅ | Límites aplicados en el servidor (paquetes, avisos, consultas IA, operadores, gráficas) |
 | PWA | ✅ | Instalable en el celular, escáner de QR con cámara, diseño responsive |
-| Pruebas | ✅ | 112 pruebas backend (incluye concurrencia del QR, aislamiento entre tenants, listas de clientes, audios, GPS, envío inmediato, QR de traspaso y modelo económico) + pruebas del frontend |
+| Pruebas | ✅ | 114 pruebas backend (incluye concurrencia del QR, aislamiento entre tenants, listas de clientes, audios, GPS, envío inmediato, QR de traspaso y modelo económico) + pruebas del frontend |
 | Notas de voz | ✅ | El vendedor puede mandar un audio por WhatsApp (o grabarlo en el simulador): se transcribe con Gemini y se procesa como texto |
 | Viabilidad económica | ✅ | Pestaña del Super Usuario con ingresos, costos, utilidad y punto de equilibrio (ver `docs/VIABILIDAD_ECONOMICA.md`) |
 

@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     # Portal web del repartidor (ver pedidos, generar el QR de ingreso y escanear el QR del cliente).
     # Vacío = se deduce de COURIER_FORM_URL cambiando la ruta por #/courier
     courier_portal_url: str = ""
+    # Imagen del QR de cobro de la plataforma (banco) que el repartidor muestra si le pagan con QR
+    payment_qr_url: str = ""
     superadmin_jwt_secret: str = Field(default="", validation_alias="SUPERADMIN_JWT_SECRET")
     # Referencia interna de tipo de cambio (Bs/USD); nunca se muestra al usuario final
     internal_usd_bob_rate: float = 12.10

@@ -42,6 +42,8 @@ export interface CourierDashboard {
     entregas_completadas_bs: number;
     total_ganado_bs: number;
   };
+  cobros?: { efectivo_bs: number; qr_bs: number; total_bs: number; cantidad: number };
+  qr_cobro_url?: string;
   recojos: Array<{
     id: number;
     codigo: string;
@@ -53,6 +55,9 @@ export interface CourierDashboard {
     contacto_telefono: string;
     tarifa_repartidor_bs: number;
     mapa_recojo?: string;
+    modo_servicio?: string;
+    cobrar_vendedor_bs?: number;
+    cobrar_cliente_bs?: number;
     mapa_destino?: string;
   }>;
   entregas: Array<{
@@ -79,10 +84,10 @@ export const courierPortalApi = {
       body: JSON.stringify({ phone, code }),
     }),
   dashboard: () => courierFetch<CourierDashboard>("/courier-portal/dashboard"),
-  scanHandover: (token: string) =>
+  scanHandover: (token: string, metodoPago: "efectivo" | "qr") =>
     courierFetch<{ ok: boolean; codigo?: string; estado?: string; mensaje?: string; mensaje_repartidor?: string }>(
       "/courier-portal/scan",
-      { method: "POST", body: JSON.stringify({ token }) },
+      { method: "POST", body: JSON.stringify({ token, metodo_pago: metodoPago }) },
     ),
   validateQR: (deliveryId: number, token: string) =>
     courierFetch<{ ok: boolean; mensaje: string }>("/courier-portal/deliveries/validate-qr", {

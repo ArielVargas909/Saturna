@@ -20,6 +20,7 @@ from app.modules.logistics.models import (
     CourierRating,
     Delivery,
     DeliveryRequest,
+    OrderPayment,
     PartnerPackageCenter,
     Pickup,
     PickupItem,
@@ -261,6 +262,20 @@ def set_courier_status(
     return courier
 
 
+CONTENT_KEY_HINTS = ("conten", "descrip", "product", "articul", "detalle", "item", "que_lleva", "objeto")
+
+
+def _item_content(raw_it: dict) -> str:
+    """Contenido del paquete aunque el modelo de IA use otra clave (contenido_paquete, descripcion, producto...)."""
+    for key in ("declared_content", "contenido", "descripcion", "content", "description"):
+        if str(raw_it.get(key) or "").strip():
+            return str(raw_it[key]).strip()
+    for key, val in raw_it.items():
+        if any(h in str(key).lower() for h in CONTENT_KEY_HINTS) and str(val or "").strip():
+            return str(val).strip()
+    return ""
+
+
 def create_pickup_order(
     db: Session,
     *,
@@ -342,9 +357,7 @@ def create_pickup_order(
         it_addr = str(
             raw_it.get("buyer_address") or raw_it.get("comprador_direccion") or raw_it.get("direccion") or ""
         ).strip()
-        it_content = str(
-            raw_it.get("declared_content") or raw_it.get("contenido") or raw_it.get("descripcion") or ""
-        ).strip()
+        it_content = _item_content(raw_it)
         if not (it_name or it_phone_raw or it_content):
             continue
         it_phone = _clean_phone(it_phone_raw) if it_phone_raw else ""
@@ -575,17 +588,45 @@ def buyer_answer_immediate(db: Session, pickup: Pickup, accepted: bool) -> str:
     )
 
 
-def mark_picked_up(db: Session, pickup: Pickup, courier: Courier) -> dict:
-    """El repartidor escaneó el QR del vendedor: el paquete pasó a su custodia."""
+PAYMENT_METHODS = ("efectivo", "qr")
+
+
+def record_payment(db: Session, pickup: Pickup, courier: Courier, *, payer: str, method: str, amount: Decimal) -> None:
+    """Registra el cobro que hizo el repartidor (una vez por pagador y pedido)."""
+    exists = db.scalar(select(OrderPayment.id).where(OrderPayment.pickup_id == pickup.id, OrderPayment.payer == payer))
+    if exists is not None or amount <= 0:
+        return
+    req = pickup.request
+    db.add(
+        OrderPayment(
+            pickup_id=pickup.id,
+            order_code=req.code,
+            payer=payer,
+            payer_phone=req.seller_phone if payer == "vendedor" else req.buyer_phone,
+            method=method,
+            amount_bs=amount,
+            courier_id=courier.id,
+        )
+    )
+
+
+def _method_label(method: str) -> str:
+    return "con QR" if method == "qr" else "en efectivo"
+
+
+def mark_picked_up(db: Session, pickup: Pickup, courier: Courier, method: str = "efectivo") -> dict:
+    """El repartidor escaneó el QR del vendedor: el paquete pasó a su custodia y se registra el cobro del recojo."""
     req = pickup.request
     pickup.status = "recogido"
     pickup.picked_up_at = utcnow()
+    record_payment(db, pickup, courier, payer="vendedor", method=method, amount=Decimal(str(req.total_bs or 0)))
     db.commit()
     if req.service_mode == "inmediato":
         dest_txt = f"{req.buyer_name}"
         whatsapp.send_text(
             req.seller_phone,
-            f"Confirmado: {courier.name} recibió tu paquete ({req.code}) y va directo a tu cliente {req.buyer_name}.",
+            f"Confirmado: {courier.name} recibió tu paquete ({req.code}) y tu pago de Bs {req.total_bs:.2f} "
+            f"{_method_label(method)}. Va directo a tu cliente {req.buyer_name}.",
         )
         if req.buyer_phone:
             intake_qr.send_handover_qr(
@@ -602,7 +643,8 @@ def mark_picked_up(db: Session, pickup: Pickup, courier: Courier) -> dict:
         dest_txt = req.destination_center_name
         whatsapp.send_text(
             req.seller_phone,
-            f"Confirmado: {courier.name} recibió tu paquete ({req.code}) y va rumbo a {req.destination_center_name}.",
+            f"Confirmado: {courier.name} recibió tu paquete ({req.code}) y tu pago de Bs {req.total_bs:.2f} "
+            f"{_method_label(method)}. Va rumbo a {req.destination_center_name}.",
         )
     nxt = (
         "Ve donde el cliente y escanea el QR que te mostrará."
@@ -615,14 +657,19 @@ def mark_picked_up(db: Session, pickup: Pickup, courier: Courier) -> dict:
         "pickup_id": pickup.id,
         "codigo": req.code,
         "estado": pickup.status,
-        "mensaje_repartidor": f"¡Paquete recibido del vendedor! Destino: {dest_txt}. {nxt}",
+        "cobro": {"pagador": "vendedor", "metodo": method, "monto_bs": float(req.total_bs or 0)},
+        "mensaje_repartidor": (
+            f"¡Paquete recibido! Cobro al vendedor: Bs {req.total_bs:.2f} {_method_label(method)}. "
+            f"Destino: {dest_txt}. {nxt}"
+        ),
     }
 
 
-def mark_delivered_to_buyer(db: Session, pickup: Pickup, courier: Courier) -> dict:
-    """El repartidor escaneó el QR del cliente en el envío inmediato: entrega cerrada y comisión registrada."""
+def mark_delivered_to_buyer(db: Session, pickup: Pickup, courier: Courier, method: str = "efectivo") -> dict:
+    """El repartidor escaneó el QR del cliente en el envío inmediato: entrega cerrada, cobro y comisión registrados."""
     req = pickup.request
     now = utcnow()
+    record_payment(db, pickup, courier, payer="cliente", method=method, amount=Decimal(str(req.delivery_fee_bs or 0)))
     pickup.status = "entregado_al_comprador"
     pickup.delivered_to_center_at = now
     existing = db.scalar(
@@ -653,7 +700,10 @@ def mark_delivered_to_buyer(db: Session, pickup: Pickup, courier: Courier) -> di
         "pickup_id": pickup.id,
         "codigo": req.code,
         "estado": pickup.status,
-        "mensaje_repartidor": f"¡Entrega {req.code} confirmada con el QR del cliente! Cobra Bs {req.delivery_fee_bs:.2f}.",
+        "cobro": {"pagador": "cliente", "metodo": method, "monto_bs": float(req.delivery_fee_bs or 0)},
+        "mensaje_repartidor": (
+            f"¡Entrega {req.code} confirmada! Cobro al cliente: Bs {req.delivery_fee_bs:.2f} {_method_label(method)}."
+        ),
     }
 
 
@@ -697,7 +747,8 @@ def assign_pickup_courier(
             phone=req.seller_phone,
             caption=(
                 f"¡Listo! Asignamos a {courier.name} ({courier.vehicle_type}) para tu recojo {req.code} "
-                f"(destino: {destino}). Cuando llegue, muéstrale este QR al entregarle el paquete (uso único)."
+                f"(destino: {destino}). Cuando llegue, muéstrale este QR al entregarle el paquete (uso único) y "
+                f"págale Bs {req.total_bs:.2f} en efectivo o con QR."
             ),
         )
     else:
@@ -716,9 +767,10 @@ def assign_pickup_courier(
         lines.append(f"Entrega DIRECTA a {req.buyer_name} ({req.buyer_phone}).")
         if link_d := maps_link(req.dest_lat, req.dest_lng):
             lines.append(f"📍 Ubicación del cliente: {link_d}")
-        lines.append(f"Cobra al cliente Bs {req.delivery_fee_bs:.2f} al entregar.")
+        lines.append(f"Cobra al vendedor Bs {req.total_bs:.2f} al recoger y al cliente Bs {req.delivery_fee_bs:.2f} al entregar.")
         lines.append("Pasos: 1) escanea el QR del vendedor al recoger, 2) escanea el QR del cliente al entregar.")
     else:
+        lines.append(f"Cobra al vendedor Bs {req.total_bs:.2f} (efectivo o QR) al recoger.")
         lines.append(f"Llevar a: {req.destination_center_name}.")
         center = intake_qr.resolve_destination_tenant(db, req.destination_center_name)
         if center is not None and (link_c := maps_link(center.latitude, center.longitude) or center.maps_url):
@@ -1102,6 +1154,8 @@ def get_courier_orders(db: Session, courier_phone: str) -> dict:
                 "contacto_telefono": p.request.seller_phone if active else "[oculto tras cierre]",
                 "tarifa_repartidor_bs": float(p.request.courier_fee_bs),
                 "modo_servicio": p.request.service_mode,
+                "cobrar_vendedor_bs": float(p.request.total_bs or 0),
+                "cobrar_cliente_bs": float(p.request.delivery_fee_bs or 0),
                 "mapa_recojo": maps_link(p.request.pickup_lat, p.request.pickup_lng) if active else "",
                 "mapa_destino": _destination_map(db, p.request) if active else "",
             }
@@ -1295,4 +1349,32 @@ def run_demo_60s(db: Session, tenant: Tenant, admin_user_id: int | None = None) 
         "delivery_id": delivery.id,
         "desglose_bs": quote["desglose_bs"],
         "validacion_qr": validation,
+    }
+
+
+def payments_summary(db: Session, courier_id: int | None = None, since=None) -> dict:
+    """Totales cobrados por método (para el repartidor: lo que debe rendir; para el superadmin: caja del día)."""
+    stmt = select(OrderPayment)
+    if courier_id is not None:
+        stmt = stmt.where(OrderPayment.courier_id == courier_id)
+    if since is not None:
+        stmt = stmt.where(OrderPayment.created_at >= since)
+    rows = db.scalars(stmt.order_by(OrderPayment.id.desc())).all()
+    efectivo = sum(float(r.amount_bs) for r in rows if r.method == "efectivo")
+    qr = sum(float(r.amount_bs) for r in rows if r.method == "qr")
+    return {
+        "efectivo_bs": round(efectivo, 2),
+        "qr_bs": round(qr, 2),
+        "total_bs": round(efectivo + qr, 2),
+        "cantidad": len(rows),
+        "ultimos": [
+            {
+                "codigo": r.order_code,
+                "pagador": r.payer,
+                "metodo": r.method,
+                "monto_bs": float(r.amount_bs),
+                "fecha": r.created_at,
+            }
+            for r in rows[:20]
+        ],
     }

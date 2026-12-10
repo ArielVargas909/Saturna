@@ -124,6 +124,18 @@ def courier_application_reply(db, phone: str) -> str:
     )
 
 
+def _seller_has_recent_gps(ctx) -> bool:
+    """True si el vendedor ya compartió su ubicación en un pedido anterior (no se la volvemos a exigir para cotizar)."""
+    if getattr(ctx, "db", None) is None:
+        return False
+    last = ctx.db.scalar(
+        select(PickupRequest.id)
+        .where(PickupRequest.seller_phone == ctx.phone, PickupRequest.pickup_lat.is_not(None))
+        .limit(1)
+    )
+    return last is not None
+
+
 def cotizar_recojo(
     ctx,
     tipo_vendedor: str = "",
@@ -156,6 +168,15 @@ def cotizar_recojo(
                 "error": "Ahora necesito la ubicación GPS de tu cliente (📎 > Ubicación, marca su casa en el mapa).",
                 "campo_faltante": "ubicacion_cliente",
             }
+    # Con el modelo de IA (bot real) exigimos el GPS antes de cotizar; el agente offline cotiza por zona
+    if getattr(ctx, "llm_mode", False) and p_lat is None and not _seller_has_recent_gps(ctx):
+        return {
+            "error": (
+                "Antes de cotizar, compárteme tu ubicación GPS (📎 > Ubicación) para que el repartidor llegue "
+                "exacto al recojo."
+            ),
+            "campo_faltante": "ubicacion_recojo",
+        }
     if s.state_machine_enabled:
         if not (zona or "").strip() and p_lat is None:
             return {
@@ -804,7 +825,10 @@ LOGISTICS_SCHEMAS = {
                         "properties": {
                             "comprador_nombre": {"type": "string"},
                             "comprador_telefono": {"type": "string"},
-                            "contenido": {"type": "string"},
+                            "contenido": {
+                                "type": "string",
+                                "description": "Qué contiene el paquete, tal como lo dijo el vendedor (ej. 'una camisa').",
+                            },
                         },
                         "required": ["comprador_nombre", "comprador_telefono", "contenido"],
                     },
@@ -999,8 +1023,13 @@ def logistics_prompt_addon(role: str) -> str:
         "del vendedor antes de crear_pedido_recojo.\n"
         "- En modo paquetería, la paquetería de destino es obligatoria: si el vendedor eligió una (o aceptó tu "
         "recomendación), pásala SIEMPRE en paqueteria_destino (y partner_center_id si lo tienes).\n"
+        "- ORDEN con el vendedor: 1) lista de clientes (nombre, teléfono, contenido) y paquetería de destino, "
+        "2) su ubicación GPS, 3) RECIÉN entonces llama a cotizar_recojo y da UN solo precio, 4) con su 'sí' llama a "
+        "crear_pedido_recojo. Jamás menciones un precio que no te haya devuelto cotizar_recojo en este mismo paso.\n"
         "- PRECIO: el total que confirmas debe ser EXACTAMENTE el que cotizaste. Llama a crear_pedido_recojo con los "
         "mismos datos de la cotización y muestra el total_bs que devuelve; no sumes nada.\n"
+        "- PAGO: el vendedor paga el recojo al repartidor cuando lo recoge (efectivo o QR); en envío inmediato el "
+        "cliente paga la entrega al recibir (efectivo o QR). Díselo al confirmar.\n"
         "- MÚLTIPLES CLIENTES: pásalos TODOS en la lista `paquetes` de `crear_pedido_recojo` "
         "(uno por cliente). Jamás omitas destinatarios.\n"
         "- QR: el bot NUNCA genera ni envía QR al repartidor. El vendedor recibe un QR cuando se asigna el repartidor "
@@ -1272,7 +1301,8 @@ def respond_offline_logistics(ctx, text: str) -> tuple[str, list[str]] | None:
                 destino = r.get("paqueteria_destino") or "la paquetería"
                 return (
                     f"¡Listo! Confirmamos tu recojo {r['codigo']}{detalle} hacia {destino} por Bs {r['total_bs']:.2f} "
-                    "en total. Enseguida te asignamos repartidor y te avisamos por aquí."
+                    "en total (le pagas al repartidor al recoger, en efectivo o con QR). "
+                    "Enseguida te asignamos repartidor y te avisamos por aquí."
                 ), used
 
             new_data, _ = state_machine.extract_pickup_fields(text, cur_state, cur_data)

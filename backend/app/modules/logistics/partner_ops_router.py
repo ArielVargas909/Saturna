@@ -119,6 +119,7 @@ def partner_ops_overview(db: DB, tenant: CurrentTenant, _user: CurrentUser):
                 "declared_content": p.description,
                 "received_at": p.received_at,
                 "custody_deadline": p.custody_deadline,
+                "shelf_location": p.shelf_location,
             }
             for p in packages
         ],

@@ -137,6 +137,7 @@ def superadmin_overview(db: DB, _admin: CurrentSuperAdmin):
             "total_commission_bs": round(sum(float(c.commission_bs) for c in commissions), 2),
         },
         "transit_alerts": transit_alerts,
+        "cobros": service.payments_summary(db),
         "pickups": [
             {
                 "id": p.id,

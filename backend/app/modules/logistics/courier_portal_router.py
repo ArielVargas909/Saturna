@@ -177,6 +177,8 @@ def courier_dashboard(db: DB, courier: CurrentCourier):
             "entregas_completadas_bs": round(completed_delivery_bs, 2),
             "total_ganado_bs": round(completed_pickup_bs + completed_delivery_bs, 2),
         },
+        "cobros": service.payments_summary(db, courier_id=courier.id),
+        "qr_cobro_url": get_settings().payment_qr_url,
         "recojos": orders["recojos"],
         "entregas": orders["entregas"],
     }
@@ -198,13 +200,14 @@ def courier_submit_evidence(data: CourierEvidenceIn, db: DB, courier: CurrentCou
 
 class CourierScanIn(BaseModel):
     token: str = Field(min_length=6, max_length=200)
+    metodo_pago: str = Field(default="", max_length=16)
 
 
 @router.post("/scan")
 def courier_scan_qr(data: CourierScanIn, db: DB, courier: CurrentCourier):
     """Escanea el QR del vendedor (recojo), el que genera la paquetería (ingreso) o el del cliente (entrega)."""
     _require_courier_portal_flag()
-    return intake_qr.courier_scan(db, courier, data.token)
+    return intake_qr.courier_scan(db, courier, data.token, data.metodo_pago)
 
 
 @router.post("/deliveries/validate-qr")

@@ -33,6 +33,7 @@ class Ctx:
     last_package_code: str = ""
     chat_id: str = ""
     flow_prompt_note: str = ""
+    llm_mode: bool = False
 
 
 def _fmt(dt) -> str:

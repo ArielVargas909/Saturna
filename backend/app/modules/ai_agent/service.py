@@ -317,6 +317,7 @@ def handle_message(
     mode = "offline"
     try:
         if s.active_llm_api_key:
+            ctx.llm_mode = True
             reply, used = llm.run(ctx, text, history=history)
             mode = "llm"
         else:
@@ -324,6 +325,7 @@ def handle_message(
     except Exception as exc:  # si el LLM falla (red, 429/límite externo, etc.), responde el agente por reglas
         log.error("Fallo del LLM; usando agente offline: %s", str(exc)[:300])
         ctx.outbox.clear()
+        ctx.llm_mode = False
         reply, used = offline.respond(ctx, text, history=history)
         mode = "offline"
 

@@ -11,6 +11,7 @@ export interface PartnerOpsOverview {
     sender: string;
     declared_content: string;
     received_at: string;
+    shelf_location?: string;
     custody_deadline: string;
   }>;
   recojos_entrantes: Array<{

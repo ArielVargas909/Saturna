@@ -262,6 +262,28 @@ export default function SuperAdminPage() {
           </div>
         </div>
 
+        {data.cobros && (
+          <div className="rounded-2xl border border-slate-200 bg-white p-4 text-sm">
+            <p className="text-xs text-slate-500">Cobrado por repartidores (vendedores y clientes)</p>
+            <p className="mt-1 text-xl font-black text-slate-900">
+              Bs {data.cobros.total_bs.toFixed(2)}{" "}
+              <span className="text-sm font-semibold text-slate-500">
+                · 💵 efectivo Bs {data.cobros.efectivo_bs.toFixed(2)} · 📱 QR Bs {data.cobros.qr_bs.toFixed(2)} ·{" "}
+                {data.cobros.cantidad} cobros
+              </span>
+            </p>
+            {data.cobros.ultimos.length > 0 && (
+              <p className="mt-1 text-xs text-slate-500">
+                Últimos:{" "}
+                {data.cobros.ultimos
+                  .slice(0, 5)
+                  .map((c) => `${c.codigo} ${c.pagador} Bs ${c.monto_bs.toFixed(2)} (${c.metodo})`)
+                  .join(" · ")}
+              </p>
+            )}
+          </div>
+        )}
+
         <div className="flex flex-wrap gap-2 border-b border-slate-200 pb-2">
           {(
             [

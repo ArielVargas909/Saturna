@@ -155,12 +155,12 @@ def test_immediate_delivery_seller_and_buyer_confirm_and_qr_handover(client, mon
         assert "maps.google.com" in courier_txt and "Ubicación del cliente" in courier_txt
         token_seller = seller_qr[0]["caption"].split("Código: ")[1].strip()
     whatsapp.SENT_LOG.clear()
-    picked = client.post("/courier-portal/scan", headers=h_courier, json={"token": token_seller})
+    picked = client.post("/courier-portal/scan", headers=h_courier, json={"token": token_seller, "metodo_pago": "qr"})
     assert picked.status_code == 200, picked.text
     buyer_qr = [m for m in whatsapp.SENT_LOG if m.get("to") == "59173505592" and m.get("type") == "image"]
     assert buyer_qr
     token_buyer = buyer_qr[0]["caption"].split("Código: ")[1].strip()
-    done = client.post("/courier-portal/scan", headers=h_courier, json={"token": token_buyer})
+    done = client.post("/courier-portal/scan", headers=h_courier, json={"token": token_buyer, "metodo_pago": "efectivo"})
     assert done.status_code == 200, done.text
     assert done.json()["estado"] == "entregado_al_comprador"
 
@@ -176,3 +176,31 @@ def test_buyer_can_reject_immediate_delivery(client, monkeypatch):
         ans = agent_svc.handle_message(db, "59173505592", "No gracias")
         assert "cancelamos" in ans["reply"]
         assert db.get(Pickup, r["pickup_id"]).status == "cancelado"
+
+
+def test_item_content_is_saved_even_with_other_keys():
+    assert log_svc._item_content({"comprador_nombre": "Lucía", "contenido_paquete": "aretes y collar"}) == "aretes y collar"
+    assert log_svc._item_content({"producto": "lámpara"}) == "lámpara"
+
+
+def test_courier_must_say_how_seller_paid_and_payments_are_summarized(client, monkeypatch):
+    _offline(monkeypatch)
+    make_tenant(client)
+    cid, h_courier = _courier(client, "59179990022")
+    with SessionLocal() as db:
+        ctx = Ctx(db=db, phone="59170005555", role="seller")
+        r = lt.crear_pedido_recojo(
+            ctx, direccion_recojo="Calle 2", zona="Miraflores", paqueteria_destino="Paquetería Sol",
+            paquetes=[{"comprador_nombre": "Luis", "comprador_telefono": "73505592", "contenido": "Polera"}])
+        whatsapp.SENT_LOG.clear()
+        log_svc.assign_pickup_courier(db, r["pickup_id"], cid)
+        cap = [m for m in whatsapp.SENT_LOG if m.get("type") == "image"][0]["caption"]
+        assert f"Bs {r['total_bs']:.2f}" in cap
+        token = cap.split("Código: ")[1].strip()
+    no_method = client.post("/courier-portal/scan", headers=h_courier, json={"token": token})
+    assert no_method.status_code == 422
+    ok = client.post("/courier-portal/scan", headers=h_courier, json={"token": token, "metodo_pago": "qr"})
+    assert ok.status_code == 200, ok.text
+    assert ok.json()["cobro"] == {"pagador": "vendedor", "metodo": "qr", "monto_bs": r["total_bs"]}
+    dash = client.get("/courier-portal/dashboard", headers=h_courier).json()
+    assert dash["cobros"]["qr_bs"] == r["total_bs"] and dash["cobros"]["efectivo_bs"] == 0

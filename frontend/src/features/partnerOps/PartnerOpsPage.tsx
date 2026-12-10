@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ErrorNote, Loading } from "../../components/ui";
+import { api } from "../../lib/api";
 import { partnerOpsApi, type IntakeIssueResult } from "./api";
 
 export default function PartnerOpsPage() {
@@ -19,6 +20,12 @@ export default function PartnerOpsPage() {
       setIssued(res);
       qc.invalidateQueries({ queryKey: ["partner-ops-overview"] });
     },
+  });
+
+  const shelfMut = useMutation({
+    mutationFn: ({ id, value }: { id: number; value: string }) =>
+      api.patch(`/packages/${id}`, { shelf_location: value }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ["partner-ops-overview"] }),
   });
 
   if (q.isLoading) return <Loading />;
@@ -144,7 +151,8 @@ export default function PartnerOpsPage() {
                 <th className="py-2 pr-2">Comprador</th>
                 <th className="py-2 pr-2">Contenido declarado</th>
                 <th className="py-2 pr-2">Vendedor</th>
-                <th className="py-2">Estado</th>
+                <th className="py-2 pr-2">Estado</th>
+                <th className="py-2">Estante</th>
               </tr>
             </thead>
             <tbody className="divide-y">
@@ -156,7 +164,19 @@ export default function PartnerOpsPage() {
                   </td>
                   <td className="py-2 pr-2">{p.declared_content || "—"}</td>
                   <td className="py-2 pr-2">{p.sender || "—"}</td>
-                  <td className="py-2 font-semibold">{p.state}</td>
+                  <td className="py-2 pr-2 font-semibold">{p.state}</td>
+                  <td className="py-2">
+                    <input
+                      defaultValue={p.shelf_location ?? ""}
+                      maxLength={40}
+                      placeholder="—"
+                      onBlur={(e) => {
+                        const v = e.target.value.trim();
+                        if (v !== (p.shelf_location ?? "")) shelfMut.mutate({ id: p.id, value: v });
+                      }}
+                      className="w-20 rounded border border-slate-200 px-1.5 py-0.5 text-xs"
+                    />
+                  </td>
                 </tr>
               ))}
             </tbody>
